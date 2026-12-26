@@ -81,10 +81,10 @@ def _load_applied():
                 report = e.get("report") or {}
                 applied[e["request"]] = {"table": report.get("table", "orders"), "sql": e.get("sql", ""),
                                          "report": report, "restore_point": e["restore_point"],
-                                         "restore_disk": e["restore_disk"],
+                                         "restore_disk": e["restore_disk"], "state": e.get("state"),
                                          "rows_before": report.get("rows_before")}
             elif e.get("event") == "rolled_back":
-                applied.pop(e.get("request"), None)
+                applied.clear()   # a rollback clears older entries too
 
 
 _load_applied()
@@ -155,6 +155,10 @@ def do_rollback(rid, info):
         count = int(sql(candidate, f"select count(*) from {info['table']}"))
         if count != info["rows_before"]:
             raise RuntimeError(f"row count on rollback machine is {count}, expected {info['rows_before']}")
+        if info.get("state"):   # fingerprint from rehearsal, saved in the audit log at approve time
+            restored = sql(candidate, fingerprint_sql(info["table"]))
+            if restored != info["state"]:
+                raise RuntimeError("fingerprint on rollback machine does not match the rehearsal state")
         DB_ID = candidate
         _save_db_id(candidate)
     except Exception:
@@ -224,7 +228,7 @@ PAGE = """<!doctype html><meta charset="utf-8">
 .card{border:1px solid #888;border-radius:10px;padding:1rem;margin:1rem 0}
 button{padding:.5rem 1rem;margin-right:.5rem}pre{white-space:pre-wrap}</style>
 <h1>Waiting for approval</h1><button onclick="load()">Refresh</button><div id="list"></div>
-<h1>Applied — can be rolled back</h1><div id="rollbacks"></div>
+<h1>Applied</h1><div id="rollbacks"></div>
 <script>
 let key = prompt('Approval key:') || '';
 const list = document.getElementById('list');
@@ -258,7 +262,11 @@ async function load() {
     const card = add(rlist, 'div', ''); card.className = 'card';
     add(card, 'h3', 'Deletes ' + a.report.rows_deleted + ' rows from ' + a.report.table);
     add(card, 'pre', a.sql);
-    add(card, 'button', 'Rollback').onclick = () => decide(a.id, 'rollback');
+    if (a.rollbackable) {
+      add(card, 'button', 'Rollback').onclick = () => decide(a.id, 'rollback');
+    } else {
+      add(card, 'p', 'Only the most recent applied request can be rolled back.');
+    }
   }
 }
 load();
@@ -313,10 +321,10 @@ def approve(rid: str, x_approval_key: str = Header(None)):
             log("apply_failed", request=rid, error=str(e))
             raise HTTPException(409, "not applied (data changed or a step failed), rehearse again")
         applied[rid] = {"table": req["table"], "sql": req["sql"], "report": req["report"],
-                        "restore_point": point, "restore_disk": disk,
+                        "restore_point": point, "restore_disk": disk, "state": req["state"],
                         "rows_before": req["report"]["rows_before"]}
         log("applied", request=rid, sql=req["sql"], restore_point=point, restore_disk=disk,
-            report=req["report"])
+            state=req["state"], report=req["report"])
     return {"status": "applied", "restore_point": point, "restore_disk": disk, "report": req["report"]}
 
 
@@ -333,7 +341,8 @@ def reject(rid: str, x_approval_key: str = Header(None)):
 @app.get("/rollbacks")
 def list_rollbacks(x_approval_key: str = Header(None)):
     check_key(x_approval_key)
-    return [{"id": rid, "sql": v["sql"], "report": v["report"]}
+    latest = next(reversed(applied), None)   # only the most recent applied request can be rolled back
+    return [{"id": rid, "sql": v["sql"], "report": v["report"], "rollbackable": rid == latest}
             for rid, v in list(applied.items())]
 
 
@@ -344,10 +353,14 @@ def rollback(rid: str, x_approval_key: str = Header(None)):
         info = applied.get(rid)
         if not info:
             raise HTTPException(404, "no applied request to roll back")
+        latest = next(reversed(applied), None)
+        if rid != latest:
+            log("rollback_refused", request=rid, latest=latest)
+            raise HTTPException(409, "only the most recent applied request can be rolled back")
         try:
             result = do_rollback(rid, info)
         except Exception as e:
             log("rollback_failed", request=rid, error=str(e))
             raise HTTPException(409, "rollback failed, current database unchanged")
-        applied.pop(rid, None)  # a rollback can be used only once
+        applied.clear()  # one rollback, and older entries are cleared too
     return result
