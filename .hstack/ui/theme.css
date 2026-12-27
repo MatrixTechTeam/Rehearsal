@@ -1,0 +1,20 @@
+/* Rehearsal approval screen theme — tokens from .hstack/ui/DESIGN.md (graphite-safety-orange) */
+:root {
+  --background: #18191b;
+  --foreground: #eff0f1;
+  --card: #222427;
+  --card-foreground: #eff0f1;
+  --popover: #2b2e31;
+  --popover-foreground: #eff0f1;
+  --primary: #eff0f1;
+  --primary-foreground: #18191b;
+  --secondary: #2b2e31;
+  --secondary-foreground: #eff0f1;
+  --muted: #2b2e31;
+  --muted-foreground: #9c9ea3;
+  --accent: #ff4a1f;
+  --accent-foreground: #18191b;
+  --destructive: #f94318;
+  --border: #33363b;
+  --ring: #ff4a1f;
+}

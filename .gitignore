@@ -1,3 +1,4 @@
 .env
 audit.log
 current_db.txt
+.hstack/ui/.chrome/
