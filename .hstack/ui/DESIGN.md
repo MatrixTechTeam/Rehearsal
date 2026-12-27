@@ -93,5 +93,5 @@ States for every data view: empty (one muted line, e.g. "Nothing waiting.", plus
 
 ## Decisions recorded
 
-- Build target (approved 2026-12-27): restyle the inline page in `gateway.py` with these tokens — zero build step, ships on the hackathon timeline. The prebuilt-registry gate (`check-prebuilt.mjs`, which scans .tsx/.jsx and requires `components.json`) does not apply to this Python-string page; recorded here as the approved exception. No icons are used on this screen (all actions are text-labelled); the Hugeicons choice above applies if icons are added later.
+- Build target (approved 2026-12-27, superseding an earlier same-day inline approval): React + shadcn app under `web/` (Vite), built to `web/dist` and served by the gateway as static files. Prebuilt registry parts only (`check-prebuilt.mjs` must print ok). No icons are used on this screen (all actions are text-labelled); the Hugeicons choice above applies if icons are added later.
 - Key entry (approved 2026-12-27): inline password field + in-memory state (above), replacing `prompt()`/`alert()`.

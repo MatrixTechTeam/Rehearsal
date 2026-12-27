@@ -1,0 +1,63 @@
+@import "tailwindcss";
+
+/* Rehearsal theme — tokens from .hstack/ui/DESIGN.md (graphite-safety-orange, approved 2026-12-27) */
+:root {
+  --background: #18191b;
+  --foreground: #eff0f1;
+  --card: #222427;
+  --card-foreground: #eff0f1;
+  --popover: #2b2e31;
+  --popover-foreground: #eff0f1;
+  --primary: #eff0f1;
+  --primary-foreground: #18191b;
+  --secondary: #2b2e31;
+  --secondary-foreground: #eff0f1;
+  --muted: #2b2e31;
+  --muted-foreground: #9c9ea3;
+  --accent: #ff4a1f;
+  --accent-foreground: #18191b;
+  --destructive: #f94318;
+  --border: #33363b;
+  --input: #33363b;
+  --ring: #ff4a1f;
+  --success: #35c163;
+  --radius: 0.5rem;
+}
+
+@theme inline {
+  --font-sans: "Familjen Grotesk", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-success: var(--success);
+  --radius-lg: var(--radius);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-sm: calc(var(--radius) - 4px);
+}
+
+@layer base {
+  * {
+    border-color: var(--border);
+  }
+  body {
+    background-color: var(--background);
+    color: var(--foreground);
+    font-family: var(--font-sans);
+  }
+}
