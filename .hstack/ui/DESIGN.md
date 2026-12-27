@@ -72,6 +72,7 @@ Density: comfortable (card padding 24px, gap between cards 16px, button height 4
 Button: primary (inverted neutral — Approve, one per card), secondary (surface-2 + border — Refresh, Rollback), ghost (Reject — text only, never accent, never danger-filled), destructive (danger text on surface-2 — used only inside the error banner's retry, not for Reject). Heights 40px, text 13px/500.
 Input: password field for the approval key (replaces the browser `prompt()`; value kept in memory only), height 40px, label above, in an inline sign-in row shown when the key is missing/rejected; error style: danger border + one-line message.
 Card: pending (surface, 12px radius, 4px accent gate bar on top), applied (surface, hairline border, no bar).
+Table: compact effect table inside cards for other-table damage (hairline rows, sentence-case muted headers, table names mono as data, counts tabular right-aligned, non-zero counts in accent; no surrounding box or left bar).
 Badge: "Latest — rollbackable" (accent text on surface-2), "Applied" (muted), none for older applied entries (they show the refusal note instead).
 List: vertical stack of cards, gap 16px.
 States for every data view: empty (one muted line, e.g. "Nothing waiting.", plus the section's Refresh button), loading (buttons disabled, skeleton card), error (danger banner with the API detail + Retry button; never a browser `alert()`).

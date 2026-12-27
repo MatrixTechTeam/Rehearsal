@@ -6,6 +6,7 @@ import { Card, CardContent } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Skeleton } from '@/components/ui/skeleton'
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 
 const fmt = (n) => new Intl.NumberFormat('en-US').format(n)
 
@@ -90,16 +91,30 @@ export default function App() {
           )
           if (!others.length) return null
           return (
-            <div className="mt-4 rounded-lg border border-border border-l-4 border-l-accent bg-secondary p-4">
-              <p className="font-medium">Damage to other tables</p>
-              <ul className="mt-2 space-y-1 text-muted-foreground">
-                {others.map(([t, d]) => (
-                  <li key={t}>
-                    <span className="font-mono text-foreground">{t}</span>: {fmt(d.rows_deleted)} rows
-                    deleted, {fmt(d.rows_changed)} rows changed
-                  </li>
-                ))}
-              </ul>
+            <div className="mt-4">
+              <p className="text-sm font-medium">Other tables affected</p>
+              <Table className="mt-2">
+                <TableHeader>
+                  <TableRow>
+                    <TableHead className="text-muted-foreground">Table</TableHead>
+                    <TableHead className="text-right text-muted-foreground">Deleted</TableHead>
+                    <TableHead className="text-right text-muted-foreground">Changed</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {others.map(([t, d]) => (
+                    <TableRow key={t}>
+                      <TableCell className="font-mono text-[13px]">{t}</TableCell>
+                      <TableCell className={`text-right tabular-nums ${d.rows_deleted > 0 ? 'font-medium text-accent' : 'text-muted-foreground'}`}>
+                        {fmt(d.rows_deleted)}
+                      </TableCell>
+                      <TableCell className={`text-right tabular-nums ${d.rows_changed > 0 ? 'font-medium text-accent' : 'text-muted-foreground'}`}>
+                        {fmt(d.rows_changed)}
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
             </div>
           )
         })()}
