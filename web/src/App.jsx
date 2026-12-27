@@ -1,5 +1,4 @@
 import { useState } from 'react'
-import type { FormEvent } from 'react'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -8,37 +7,27 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Skeleton } from '@/components/ui/skeleton'
 
-type Report = { table: string; rows_before: number; rows_after: number; rows_deleted: number }
-type Pending = { id: string; sql: string; reason: string; report: Report }
-type Applied = {
-  id: string
-  sql: string
-  report: Report
-  rollbackable: boolean
-  restore_point?: string | null
-}
-
-const fmt = (n: number) => new Intl.NumberFormat('en-US').format(n)
+const fmt = (n) => new Intl.NumberFormat('en-US').format(n)
 
 export default function App() {
   const [keyInput, setKeyInput] = useState('')
   const [key, setKey] = useState('')
   const [unlocked, setUnlocked] = useState(false)
-  const [pending, setPending] = useState<Pending[]>([])
-  const [applied, setApplied] = useState<Applied[]>([])
+  const [pending, setPending] = useState([])
+  const [applied, setApplied] = useState([])
   const [loading, setLoading] = useState(false)
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState(null)
 
-  async function api(path: string, method: string, authKey = key): Promise<unknown> {
-    let res: Response
+  async function api(path, method, authKey = key, preserveError = false) {
+    let res
     try {
       res = await fetch(path, { method, headers: { 'X-Approval-Key': authKey } })
     } catch {
       setError('Could not reach the gateway.')
       return null
     }
-    const data: unknown = await res.json().catch(() => ({}))
+    const data = await res.json().catch(() => ({}))
     if (!res.ok) {
       if (res.status === 401) {
         setKey('')
@@ -46,37 +35,37 @@ export default function App() {
         setUnlocked(false)
         setError('Wrong approval key. Enter the current key and try again.')
       } else {
-        const detail = (data as { detail?: unknown }).detail
+        const detail = data.detail
         setError(typeof detail === 'string' ? detail : 'Request failed.')
       }
       return null
     }
-    setError(null)
+    if (!preserveError) setError(null)
     return data
   }
 
-  async function load(authKey = key) {
+  async function load(authKey = key, preserveError = false) {
     if (!authKey) return
     setLoading(true)
     try {
-      const items = await api('/actions', 'GET', authKey)
+      const items = await api('/actions', 'GET', authKey, preserveError)
       if (items === null) return
-      setPending(items as Pending[])
-      const done = await api('/rollbacks', 'GET', authKey)
-      if (done !== null) setApplied(done as Applied[])
+      setPending(items)
+      const done = await api('/rollbacks', 'GET', authKey, preserveError)
+      if (done !== null) setApplied(done)
     } finally {
       setLoading(false)
     }
   }
 
-  async function decide(id: string, verb: string) {
+  async function decide(id, verb) {
     setBusy(true)
-    await api(`/actions/${id}/${verb}`, 'POST')
-    await load()
+    await api(`/actions/${id}/${verb}`, 'POST', key, true)
+    await load(key, true)
     setBusy(false)
   }
 
-  function unlock(e: FormEvent) {
+  function unlock(e) {
     e.preventDefault()
     const k = keyInput.trim()
     if (!k) return
@@ -85,7 +74,7 @@ export default function App() {
     void load(k)
   }
 
-  function effectHead(a: { sql: string; report: Report }) {
+  function effectHead(a) {
     return (
       <>
         <p className="flex flex-wrap items-baseline gap-x-3">

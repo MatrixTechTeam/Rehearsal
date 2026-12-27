@@ -1,0 +1,34 @@
+"""Gateway configuration and shared state (env, current DB, registries)."""
+import os
+import threading
+
+DB_ID = os.environ["DB_ID"]                # initial database machine, unless DB_FILE says otherwise
+DB_FILE = os.environ.get("DB_FILE", "current_db.txt")  # current DB id, survives restarts (rollback switches it)
+APPROVAL_KEY = os.environ["APPROVAL_KEY"]  # only the human has this
+AGENT_KEY = os.environ["AGENT_KEY"]        # the agent can only submit
+if APPROVAL_KEY == AGENT_KEY or min(len(APPROVAL_KEY), len(AGENT_KEY)) < 8:
+    raise SystemExit("AGENT_KEY and APPROVAL_KEY must differ and be at least 8 characters")
+ALLOWED = {"orders": {"status"}}           # table -> columns that may be filtered
+LOG = "audit.log"
+
+lock = threading.Lock()   # one operation at a time
+pending = {}              # request id -> request waiting for a human
+applied = {}              # request id -> applied request that can still be rolled back
+
+
+def _load_db_id():
+    try:
+        return open(DB_FILE).read().strip() or DB_ID
+    except OSError:
+        return DB_ID
+
+
+def _save_db_id(machine):
+    tmp = DB_FILE + ".tmp"
+    with open(tmp, "w") as f:
+        f.write(machine + "\n")
+    os.replace(tmp, DB_FILE)
+
+
+DB_ID = _load_db_id()     # the current database machine; rollback rebinds this (via this module)
+_save_db_id(DB_ID)

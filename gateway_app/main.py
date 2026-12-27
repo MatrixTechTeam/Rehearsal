@@ -1,0 +1,116 @@
+"""FastAPI routes: submit (agent), approve/reject/rollback (approval key), list.
+
+The approval screen is the React app in web/, built to web/dist and mounted last.
+"""
+import secrets
+from pathlib import Path
+
+from fastapi import Body, FastAPI, Header, HTTPException
+from fastapi.staticfiles import StaticFiles
+
+from . import config
+from .actions import build_delete, capture, do_rollback, rehearse
+from .audit import load_applied, log
+from .vxclient import fingerprint_sql, sql
+
+app = FastAPI()
+load_applied()
+
+
+def check_key(key, expected=config.APPROVAL_KEY):
+    if not secrets.compare_digest((key or "").encode(), expected.encode()):
+        raise HTTPException(401, "wrong key")
+
+
+@app.get("/actions")
+def list_actions(x_approval_key: str = Header(None)):
+    check_key(x_approval_key)
+    return [{"id": rid, "sql": q["sql"], "reason": q["reason"], "report": q["report"]}
+            for rid, q in list(config.pending.items())]
+
+
+@app.post("/actions")
+def create_action(body: dict = Body(...), x_agent_key: str = Header(None)):
+    check_key(x_agent_key, config.AGENT_KEY)
+    table, delete = build_delete(body)
+    rid = secrets.token_hex(4)
+    with config.lock:
+        try:
+            state, before, after = rehearse(rid, table, delete)
+        except Exception as e:
+            log("rehearsal_failed", request=rid, sql=delete, error=str(e))
+            raise HTTPException(500, "rehearsal failed, action denied")
+        report = {"table": table, "rows_before": before, "rows_after": after,
+                  "rows_deleted": before - after}
+        config.pending[rid] = {"table": table, "sql": delete, "state": state, "report": report,
+                               "reason": str(body.get("reason", ""))[:200]}
+        log("rehearsed", request=rid, sql=delete, report=report)
+    return {"id": rid, "sql": delete, "report": report, "status": "waiting for approval"}
+
+
+@app.post("/actions/{rid}/approve")
+def approve(rid: str, x_approval_key: str = Header(None)):
+    check_key(x_approval_key)
+    with config.lock:
+        req = config.pending.pop(rid, None)  # an approval can be used only once
+        if not req:
+            raise HTTPException(404, "no such pending request")
+        try:
+            point, disk = capture(f"restore-{rid}")
+            # Lock the table, stop if the data changed since rehearsal, then delete.
+            sql(config.DB_ID, f"begin; lock table {req['table']} in exclusive mode; "
+                              f"select 1 / (case when ({fingerprint_sql(req['table'])}) = '{req['state']}' "
+                              f"then 1 else 0 end); {req['sql']}; commit;")
+        except Exception as e:
+            log("apply_failed", request=rid, error=str(e))
+            raise HTTPException(409, "not applied (data changed or a step failed), rehearse again")
+        config.applied[rid] = {"table": req["table"], "sql": req["sql"], "report": req["report"],
+                               "restore_point": point, "restore_disk": disk, "state": req["state"],
+                               "rows_before": req["report"]["rows_before"]}
+        log("applied", request=rid, sql=req["sql"], restore_point=point, restore_disk=disk,
+            state=req["state"], report=req["report"])
+    return {"status": "applied", "restore_point": point, "restore_disk": disk, "report": req["report"]}
+
+
+@app.post("/actions/{rid}/reject")
+def reject(rid: str, x_approval_key: str = Header(None)):
+    check_key(x_approval_key)
+    with config.lock:
+        if not config.pending.pop(rid, None):
+            raise HTTPException(404, "no such pending request")
+        log("rejected", request=rid)
+    return {"status": "rejected"}
+
+
+@app.get("/rollbacks")
+def list_rollbacks(x_approval_key: str = Header(None)):
+    check_key(x_approval_key)
+    latest = next(reversed(config.applied), None)   # only the most recent applied request can be rolled back
+    return [{"id": rid, "sql": v["sql"], "report": v["report"], "rollbackable": rid == latest,
+             "restore_point": v.get("restore_point")}
+            for rid, v in list(config.applied.items())]
+
+
+@app.post("/actions/{rid}/rollback")
+def rollback(rid: str, x_approval_key: str = Header(None)):
+    check_key(x_approval_key)   # approval key only; the agent key cannot roll back
+    with config.lock:
+        info = config.applied.get(rid)
+        if not info:
+            raise HTTPException(404, "no applied request to roll back")
+        latest = next(reversed(config.applied), None)
+        if rid != latest:
+            log("rollback_refused", request=rid, latest=latest)
+            raise HTTPException(409, "only the most recent applied request can be rolled back")
+        try:
+            result = do_rollback(rid, info)
+        except Exception as e:
+            log("rollback_failed", request=rid, error=str(e))
+            raise HTTPException(409, "rollback failed, current database unchanged")
+        config.applied.clear()  # one rollback, and older entries are cleared too
+    return result
+
+
+WEB_DIST = Path(__file__).resolve().parent.parent / "web" / "dist"
+if WEB_DIST.is_dir():
+    app.mount("/", StaticFiles(directory=WEB_DIST, html=True), name="web")

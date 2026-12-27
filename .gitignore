@@ -2,3 +2,5 @@
 audit.log
 current_db.txt
 .hstack/ui/.chrome/
+.venv-test/
+__pycache__/

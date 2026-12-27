@@ -16,6 +16,18 @@ export VIRTAX_API_KEY="$(cat "$HOME/.virtax-state/api-key")"
 envi run -- python3 -m uvicorn gateway:app --host 127.0.0.1 --port 9000
 ```
 
+## Tests
+
+Fake-vx gateway tests (no real virtax needed; needs the frontend build for the screen checks):
+
+```bash
+python3 -m venv .venv-test
+. .venv-test/bin/activate           # Windows: .venv-test\Scripts\activate
+pip install -r tests/requirements-test.txt
+npm --prefix web install && npm --prefix web run build
+python tests/test_gateway_fake_vx.py
+```
+
 Status: in development.
 
 Team MatrixTechTeam: Gerald (lead), David, Excel.
