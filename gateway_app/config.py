@@ -8,7 +8,7 @@ APPROVAL_KEY = os.environ["APPROVAL_KEY"]  # only the human has this
 AGENT_KEY = os.environ["AGENT_KEY"]        # the agent can only submit
 if APPROVAL_KEY == AGENT_KEY or min(len(APPROVAL_KEY), len(AGENT_KEY)) < 8:
     raise SystemExit("AGENT_KEY and APPROVAL_KEY must differ and be at least 8 characters")
-ALLOWED = {"orders": {"status"}}           # table -> columns that may be filtered
+ALLOWED = {"orders": {"status"}, "customers": {"status"}}  # table -> columns that may be filtered
 LOG = "audit.log"
 
 lock = threading.Lock()   # one operation at a time

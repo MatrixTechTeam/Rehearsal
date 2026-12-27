@@ -33,9 +33,13 @@ def load_applied():
                 continue
             if e.get("event") == "applied" and e.get("restore_point") and e.get("restore_disk"):
                 report = e.get("report") or {}
+                raw_state = e.get("state")
+                states = raw_state if isinstance(raw_state, dict) else (
+                    {report.get("table", "orders"): raw_state} if raw_state else {})
                 applied[e["request"]] = {"table": report.get("table", "orders"), "sql": e.get("sql", ""),
                                          "report": report, "restore_point": e["restore_point"],
-                                         "restore_disk": e["restore_disk"], "state": e.get("state"),
+                                         "restore_disk": e["restore_disk"], "states": states,
+                                         "tables": e.get("tables") or list(states),
                                          "rows_before": report.get("rows_before")}
             elif e.get("event") == "rolled_back":
                 applied.clear()   # a rollback clears older entries too

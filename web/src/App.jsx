@@ -84,6 +84,25 @@ export default function App() {
         <p className="mt-3 text-muted-foreground tabular-nums">
           {fmt(a.report.rows_before)} → {fmt(a.report.rows_after)} rows in {a.report.table}
         </p>
+        {(() => {
+          const others = Object.entries(a.report.tables || {}).filter(
+            ([t, d]) => t !== a.report.table && (d.rows_deleted > 0 || d.rows_changed > 0),
+          )
+          if (!others.length) return null
+          return (
+            <div className="mt-4 rounded-lg border border-border border-l-4 border-l-accent bg-secondary p-4">
+              <p className="font-medium">Damage to other tables</p>
+              <ul className="mt-2 space-y-1 text-muted-foreground">
+                {others.map(([t, d]) => (
+                  <li key={t}>
+                    <span className="font-mono text-foreground">{t}</span>: {fmt(d.rows_deleted)} rows
+                    deleted, {fmt(d.rows_changed)} rows changed
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )
+        })()}
         <div className="mt-4 overflow-x-auto rounded-lg bg-secondary p-4 font-mono text-[13px] leading-relaxed whitespace-pre-wrap text-secondary-foreground break-words">
           {a.sql}
         </div>

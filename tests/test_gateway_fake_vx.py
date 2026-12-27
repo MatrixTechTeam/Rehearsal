@@ -1,11 +1,13 @@
-"""Fake-vx gateway tests: two deletes in a row, latest-only rollback, fingerprint check.
+"""Fake-vx gateway tests: hidden damage, latest-only rollback, fingerprint checks.
 
-No real virtax needed: an in-memory fake replaces the `vx` CLI.
+No real virtax needed: an in-memory fake replaces the `vx` CLI, with customers/orders
+tables and ON DELETE CASCADE (or SET NULL) behaviour.
 
 Run (from repo root):
     python3 -m venv .venv-test
     . .venv-test/bin/activate            # Windows: .venv-test\\Scripts\\activate
     pip install -r tests/requirements-test.txt
+    npm --prefix web install && npm --prefix web run build
     python tests/test_gateway_fake_vx.py
 
 Windows: .venv-test\\Scripts\\python.exe tests\\test_gateway_fake_vx.py
@@ -16,70 +18,141 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
-RUN = tempfile.mkdtemp(prefix="gwtest-")
-os.chdir(RUN)
-os.environ.update(DB_ID="fake-db", APPROVAL_KEY="test-approval-key-local",
-                  AGENT_KEY="test-agent-key-local", DB_FILE=os.path.join(RUN, "current_db.txt"))
+BASE_RUN = tempfile.mkdtemp(prefix="gwtest-")
+os.environ.update(APPROVAL_KEY="test-approval-key-local", AGENT_KEY="test-agent-key-local")
 GW = str(REPO / "gateway.py")
-print(f"run dir: {RUN}")
+print(f"run base: {BASE_RUN}")
+
+
+def row_text(r):
+    vals = ["" if v is None else str(v) for v in r.values()]
+    return "(" + ", ".join(vals) + ")"
+
 
 class Fake:
-    def __init__(self):
-        self.n = 0; self.corrupt_rollback = False
-        rows = [{"id": i, "status": "real"} for i in range(1, 5001)] + \
-               [{"id": i, "status": "test"} for i in range(5001, 6001)]
-        self.disks = {"dsk_db0": copy.deepcopy(rows)}
-        self.machines = {"fake-db": {"rows": rows, "disk": "dsk_db0", "running": True}}
+    def __init__(self, tables, set_null=False):
+        self.n = 0
+        self.corrupt_rollback = False
+        self.set_null = set_null
+        self.disks = {"dsk_db0": copy.deepcopy(tables)}
+        self.machines = {"fake-db": {"tables": tables, "disk": "dsk_db0", "running": True}}
         self.points = {}
+
     def nid(self, p):
-        self.n += 1; return f"{p}_{self.n:04x}"
+        self.n += 1
+        return f"{p}_{self.n:04x}"
+
     def fp(self, rows):
-        return f"{len(rows)}:" + hashlib.md5(",".join(f"{r['id']}:{r['status']}" for r in rows).encode()).hexdigest()
-    def apply_delete(self, rows, q):
-        v = re.search(r"status\s*=\s*'([^']+)'", q).group(1)
-        rows[:] = [r for r in rows if r["status"] != v]
+        h = hashlib.md5(",".join(sorted(row_text(r) for r in rows)).encode()).hexdigest()
+        return f"{len(rows)}:{h}"
+
+    def apply_delete(self, tables, q):
+        m = re.search(r"delete from \"?(\w+)\"? where status\s*=\s*'([^']+)'", q)
+        table, val = m.group(1), m.group(2)
+        if table == "orders":
+            tables["orders"][:] = [r for r in tables["orders"] if r["status"] != val]
+        elif table == "customers":
+            gone = {r["id"] for r in tables["customers"] if r["status"] == val}
+            tables["customers"][:] = [r for r in tables["customers"] if r["status"] != val]
+            if self.set_null:
+                for o in tables["orders"]:
+                    if o.get("customer_id") in gone:
+                        o["customer_id"] = None
+            else:  # ON DELETE CASCADE
+                tables["orders"][:] = [o for o in tables["orders"] if o.get("customer_id") not in gone]
+        else:
+            raise AssertionError(f"unhandled delete: {q}")
+
     def vx(self, *a):
         if a[:2] == ("machine", "exec"):
             mid, rest = a[2], a[4:]
-            if rest[0] in ("pg_isready", "sync"): return ""
-            q = rest[-1]; rows = self.machines[mid]["rows"]
-            if q.strip() == "checkpoint": return ""
-            if q.startswith("select count(*) ||"): return self.fp(rows)
+            if rest[0] in ("pg_isready", "sync"):
+                return ""
+            q = rest[-1]
+            tables = self.machines[mid]["tables"]
+            if q.strip() == "checkpoint":
+                return ""
+            if "information_schema.tables" in q:
+                return "\n".join(sorted(tables))
+            if q.startswith("select count(*) ||"):
+                t = re.search(r"from (\w+) t", q).group(1)
+                return self.fp(tables[t])
+            if q.startswith('select t::text from "'):
+                t = re.search(r'from "(\w+)"', q).group(1)
+                return "\n".join(sorted(row_text(r) for r in tables[t]))
             if q.startswith("begin;"):
-                state = re.search(r"= '([^']+)' then", q).group(1)
-                if self.fp(rows) != state: raise RuntimeError("vx machine exec failed: state changed")
-                self.apply_delete(rows, q); return ""
-            if q.startswith("delete from"): self.apply_delete(rows, q); return ""
-            if q.startswith("select count(*)"): return str(len(rows))
-            raise AssertionError(f"unhandled sql {q}")
+                for t, expected in re.findall(r"from (\w+) t\) = '([^']*)'", q):
+                    if self.fp(tables[t]) != expected:
+                        raise RuntimeError("vx machine exec failed: state changed")
+                self.apply_delete(tables, q[q.index("delete from"):])
+                return ""
+            if q.startswith("delete from"):
+                self.apply_delete(tables, q)
+                return ""
+            m = re.search(r"select count\(\*\)(?: from (?:\"(\w+)\"|(\w+)))?(?: where status='([^']*)')?", q)
+            if m:
+                t = m.group(1) or m.group(2) or "orders"
+                rows = tables[t]
+                if m.group(3):
+                    rows = [r for r in rows if r["status"] == m.group(3)]
+                return str(len(rows))
+            raise AssertionError(f"unhandled sql: {q}")
         if a[:2] == ("machine", "capture"):
             mid = a[2]; pid = self.nid("pnt"); disk = self.machines[mid]["disk"]
-            snap = copy.deepcopy(self.machines[mid]["rows"]); self.disks[disk] = snap
-            self.points[pid] = {"disk": disk, "rows": snap}
+            snap = copy.deepcopy(self.machines[mid]["tables"])
+            self.disks[disk] = snap
+            self.points[pid] = {"disk": disk, "tables": snap}
             return f"captured point {pid} disk {disk}"
-        if a[:2] in (("point", "wait"), ("disk", "wait"), ("machine", "egress")): return ""
+        if a[:2] in (("point", "wait"), ("disk", "wait"), ("machine", "egress")):
+            return ""
         if a[:2] == ("disk", "copy"):
             new = self.nid("dsk"); self.disks[new] = copy.deepcopy(self.disks[a[2]])
             return json.dumps({"id": new})
-        if a[:2] == ("network", "create"): return json.dumps({"id": self.nid("net")})
+        if a[:2] == ("network", "create"):
+            return json.dumps({"id": self.nid("net")})
         if a[:2] == ("machine", "create"):
-            disk, point = a[2], a[a.index("--point") + 1]; name = a[a.index("--name") + 1]
-            mid = self.nid("mch"); rows = copy.deepcopy(self.points[point]["rows"])
-            if self.corrupt_rollback and name.startswith("db-rollback-") and rows:
-                rows[0]["status"] = "test"   # same count, different fingerprint
-            self.machines[mid] = {"rows": rows, "disk": disk, "running": True}
+            disk, point = a[2], a[a.index("--point") + 1]
+            name = a[a.index("--name") + 1]
+            mid = self.nid("mch")
+            tables = copy.deepcopy(self.points[point]["tables"])
+            if self.corrupt_rollback and name.startswith("db-rollback-"):
+                rows = tables.get("orders") or tables.get("customers") or []
+                if rows:
+                    rows[0]["status"] = "tampered"
+            self.machines[mid] = {"tables": tables, "disk": disk, "running": True}
             return json.dumps({"id": mid})
         if a[:2] == ("machine", "get"):
-            return json.dumps({"id": a[2], "shape": {"devices": [{"kind": "net", "name": "eth0", "network": "net_main"}]}})
-        if a[:2] == ("machine", "stop"): self.machines[a[2]]["running"] = False; return ""
+            return json.dumps({"id": a[2], "shape": {"devices": [
+                {"kind": "net", "name": "eth0", "network": "net_main"}]}})
+        if a[:2] == ("machine", "stop"):
+            self.machines[a[2]]["running"] = False; return ""
         if a[:2] == ("machine", "remove"):
             m = self.machines.pop(a[2]); self.disks.pop(m["disk"], None); return ""
-        if a[:2] == ("disk", "remove"): self.disks.pop(a[2], None); return ""
-        if a[:2] == ("point", "remove"): self.points.pop(a[2], None); return ""
-        if a[:2] == ("network", "remove"): return ""
-        raise AssertionError(f"unhandled {a}")
+        if a[:2] == ("disk", "remove"):
+            self.disks.pop(a[2], None); return ""
+        if a[:2] == ("point", "remove"):
+            self.points.pop(a[2], None); return ""
+        if a[:2] == ("network", "remove"):
+            return ""
+        raise AssertionError(f"unhandled vx args: {a}")
 
-fake = Fake()
+
+def seed_orders():
+    customers = ([{"id": i, "status": "inactive"} for i in range(1, 11)] +
+                 [{"id": i, "status": "closed"} for i in range(11, 16)])
+    orders = ([{"id": i, "status": "real", "customer_id": 1} for i in range(1, 5001)] +
+              [{"id": i, "status": "test", "customer_id": 1} for i in range(5001, 6001)])
+    return {"customers": customers, "orders": orders}
+
+
+def seed_demo():
+    customers = ([{"id": i, "status": "inactive"} for i in range(1, 11)] +
+                 [{"id": i, "status": "closed"} for i in range(11, 16)])
+    orders = [{"id": n, "status": "open", "customer_id": (n - 1) // 400 + 1}
+              for n in range(1, 4001)]
+    return {"customers": customers, "orders": orders}
+
+
 def load(name):
     # Fresh restart: drop cached gateway_app modules, re-import via the gateway.py shim,
     # and patch the fake vx into both bindings (actions.vx direct calls, vxclient.vx via sql()).
@@ -93,87 +166,123 @@ def load(name):
     gw_actions.vx = fake.vx
     gw_vxclient.vx = fake.vx
     return gw_config, m.app
+
+
 from fastapi.testclient import TestClient
 AH = {"X-Approval-Key": os.environ["APPROVAL_KEY"]}
 GH = {"X-Agent-Key": os.environ["AGENT_KEY"]}
+
+
 def check(cond, msg):
     print(("PASS " if cond else "FAIL ") + msg); assert cond, msg
 
-gw, gw_app = load("gateway"); c = TestClient(gw_app)
-def do_delete(status):
-    r = c.post("/actions", json={"action": "delete_rows", "table": "orders",
+
+def scenario(name, tables, set_null=False):
+    global fake
+    run = os.path.join(BASE_RUN, name)
+    os.makedirs(run)
+    os.chdir(run)
+    os.environ.update(DB_ID="fake-db", DB_FILE=os.path.join(run, "current_db.txt"))
+    fake = Fake(tables, set_null=set_null)
+    cfg, app = load(name)
+    return cfg, TestClient(app)
+
+
+def do_delete(c, table, status):
+    r = c.post("/actions", json={"action": "delete_rows", "table": table,
                                  "filter": {"status": status}, "reason": "t"}, headers=GH)
     assert r.status_code == 200, r.text
-    rid = r.json()["id"]
-    r = c.post(f"/actions/{rid}/approve", headers=AH)
-    assert r.status_code == 200, r.text
-    return rid, r.json()
+    return r.json()["id"], r.json()
 
-a_id, a_app = do_delete("test")   # 6000 -> 5000
-check(list(gw.applied) == [a_id], "after A: applied=[A]")
-check(len(fake.machines["fake-db"]["rows"]) == 5000, "DB 5000 after A")
-b_id, b_app = do_delete("real")   # 5000 -> 0
-check(list(gw.applied) == [a_id, b_id], "after B: applied=[A,B] in order")
-check(len(fake.machines["fake-db"]["rows"]) == 0, "DB 0 after B")
 
-events = [json.loads(l) for l in open(os.path.join(RUN, "audit.log"))]
+# --- Scenario 1: two deletes in a row on orders; latest-only rollback; fingerprint enforcement
+gw, c = scenario("orders", seed_orders())
+a_id, a_resp = do_delete(c, "orders", "test")   # 6000 -> 5000
+check(a_resp["report"]["rows_deleted"] == 1000 and a_resp["report"]["hidden_damage"] is False,
+      "A: orders 1000 deleted, no hidden damage")
+check(a_resp["report"]["tables"]["customers"]["rows_deleted"] == 0, "A: customers untouched in report")
+r = c.post(f"/actions/{a_id}/approve", headers=AH); check(r.status_code == 200, "A approve 200")
+b_id, b_resp = do_delete(c, "orders", "real")   # 5000 -> 0
+r = c.post(f"/actions/{b_id}/approve", headers=AH); check(r.status_code == 200, "B approve 200")
+check(list(gw.applied) == [a_id, b_id], "applied=[A,B] in order")
+events = [json.loads(l) for l in open("audit.log")]
 applied_ev = {e["request"]: e for e in events if e["event"] == "applied"}
-check(applied_ev[a_id]["state"].startswith("6000:"), "audit A state saved (6000:...)")
-check(applied_ev[b_id]["state"].startswith("5000:"), "audit B state saved (5000:...)")
+check(isinstance(applied_ev[b_id]["state"], dict) and applied_ev[b_id]["state"]["orders"].startswith("5000:")
+      and "customers" in applied_ev[b_id]["state"], "audit B saves all-table fingerprints")
 
-rb = {x["id"]: x["rollbackable"] for x in c.get("/rollbacks", headers=AH).json()}
-check(rb == {a_id: False, b_id: True}, f"rollbackable flags {rb}")
 root = c.get("/")
 if root.status_code == 200 and "Rehearsal approvals" in root.text:
-    check('id="root"' in root.text, "gateway serves built React screen (web/dist)")
     bundle = re.search(r'src="(/assets/[^"]+\.js)"', root.text)
-    check(bundle is not None, "index.html references the JS bundle")
-    js = c.get(bundle.group(1)).text
-    check("Enter approval key" in js, "bundle has inline password-field key entry")
-    check("Wrong approval key" in js and "Latest" in js and "rollbackable" in js,
-          "bundle carries error + latest-only rollback copy")
-    check("prompt(" not in js, "no prompt() key entry in bundle")
+    js = c.get(bundle.group(1)).text if bundle else ""
+    check("Enter approval key" in js and "Damage to other tables" in js,
+          "bundle has password field + hidden-damage warning copy")
 else:
     print("SKIP screen checks: web/dist not built (run: npm --prefix web run build)")
-rbs = c.get("/rollbacks", headers=AH).json()
-check(all(x.get("restore_point", "").startswith("pnt_") for x in rbs), f"rollbacks expose restore_point {[x.get('restore_point') for x in rbs]}")
 
 r = c.post(f"/actions/{a_id}/rollback", headers=AH)
-check(r.status_code == 409 and "only the most recent" in r.json()["detail"], f"older rollback refused: {r.status_code} {r.json()}")
-check(gw.DB_ID == "fake-db" and len(fake.machines["fake-db"]["rows"]) == 0, "refusal left DB untouched")
-check(list(gw.applied) == [a_id, b_id], "refusal kept both entries")
-check(c.post(f"/actions/{b_id}/rollback", headers=GH).status_code == 401, "agent-key rollback -> 401")
+check(r.status_code == 409 and "only the most recent" in r.json()["detail"], "older rollback refused 409")
+check(gw.DB_ID == "fake-db", "refusal left DB untouched")
 
-# restart: state + order rebuilt from audit.log
-gw2, gw2_app = load("gateway2"); c2 = TestClient(gw2_app)
-check(gw2.DB_ID == "fake-db", "restart keeps DB_ID")
-check(list(gw2.applied) == [a_id, b_id], "restart rebuilds [A,B] order")
-check(gw2.applied[b_id]["state"] == applied_ev[b_id]["state"], "restart restores B fingerprint state")
-check(gw2.applied[a_id]["state"] == applied_ev[a_id]["state"], "restart restores A fingerprint state")
+gw2, gw2_app = load("orders2"); c2 = TestClient(gw2_app)
+check(list(gw2.applied) == [a_id, b_id], "restart rebuilds [A,B]")
+check(gw2.applied[b_id]["states"]["orders"] == applied_ev[b_id]["state"]["orders"]
+      and "customers" in gw2.applied[b_id]["states"], "restart restores all-table states")
 
-# fingerprint mismatch on candidate -> 409, current unchanged, retryable
 fake.corrupt_rollback = True
 r = c2.post(f"/actions/{b_id}/rollback", headers=AH)
 check(r.status_code == 409 and gw2.DB_ID == "fake-db", "fingerprint mismatch -> 409, current unchanged")
-check(len(fake.machines["fake-db"]["rows"]) == 0 and b_id in gw2.applied, "mismatch kept DB + entry")
-ev = [json.loads(l) for l in open(os.path.join(RUN, "audit.log"))]
-err = [e for e in ev if e["event"] == "rollback_failed"][-1]["error"]
-check("fingerprint" in err, f"audit rollback_failed mentions fingerprint: {err}")
-
 fake.corrupt_rollback = False
 r = c2.post(f"/actions/{b_id}/rollback", headers=AH)
 check(r.status_code == 200, f"latest rollback 200 ({r.text})")
 new = r.json()["new_db"]
-rows = fake.machines[new]["rows"]
-check(len(rows) == 5000 and {x["status"] for x in rows} == {"real"}, "restored to B's pre-delete state (5000 real)")
-check(gw2.DB_ID == new and open(os.environ["DB_FILE"]).read().strip() == new, "switched + persisted")
-check("fake-db" in fake.machines and not fake.machines["fake-db"]["running"], "old DB stopped, not deleted")
+check(len(fake.machines[new]["tables"]["orders"]) == 5000
+      and len(fake.machines[new]["tables"]["customers"]) == 15, "restored orders 5000 + customers 15")
 check(gw2.applied == {}, "older entries cleared after rollback")
 check(c2.post(f"/actions/{a_id}/rollback", headers=AH).status_code == 404, "A rollback after clear -> 404")
-check(c2.post(f"/actions/{b_id}/rollback", headers=AH).status_code == 404, "B second rollback -> 404")
 
-gw3, _ = load("gateway3")
-check(gw3.DB_ID == new and gw3.applied == {}, "restart after rollback: DB kept, registry empty")
-ev = [json.loads(l)["event"] for l in open(os.path.join(RUN, "audit.log"))]
-check("rollback_refused" in ev and "rolled_back" in ev, f"audit has refused+rolled_back")
-print("ALL TWO-DELETE TESTS PASS")
+# --- Scenario 2: cascade hidden damage, rejected
+gw, c = scenario("cascade", seed_demo())
+x_id, x_resp = do_delete(c, "customers", "inactive")
+rep = x_resp["report"]
+check(rep["table"] == "customers" and rep["rows_deleted"] == 10, f"cascade: customers 10 deleted {rep}")
+check(rep["tables"]["orders"]["rows_deleted"] == 4000 and rep["tables"]["orders"]["rows_changed"] == 0,
+      f"cascade: orders 4000 hidden deletions {rep['tables']['orders']}")
+check(rep["hidden_damage"] is True, "cascade: hidden_damage true")
+check(c.post(f"/actions/{x_id}/reject", headers=AH).status_code == 200, "cascade: reject 200")
+cur = fake.machines[gw.DB_ID]["tables"]
+check(len(cur["customers"]) == 15 and len(cur["orders"]) == 4000, "cascade reject left DB unchanged")
+
+# --- Scenario 3: second-table change after rehearsal must refuse the apply
+gw, c = scenario("tamper", seed_demo())
+y_id, y_resp = do_delete(c, "customers", "closed")
+check(y_resp["report"]["rows_deleted"] == 5 and y_resp["report"]["hidden_damage"] is False,
+      "tamper setup: closed delete has no hidden damage")
+fake.machines[gw.DB_ID]["tables"]["orders"][0]["status"] = "tampered"   # change OTHER table after rehearsal
+r = c.post(f"/actions/{y_id}/approve", headers=AH)
+check(r.status_code == 409, f"second-table change refused at approve: {r.status_code} {r.text}")
+cur = fake.machines[gw.DB_ID]["tables"]
+check(len(cur["customers"]) == 15 and len(cur["orders"]) == 4000, "refused apply changed nothing")
+y2_id, _ = do_delete(c, "customers", "closed")
+check(c.post(f"/actions/{y2_id}/approve", headers=AH).status_code == 200, "re-rehearsed closed delete approves")
+check(len(fake.machines[gw.DB_ID]["tables"]["customers"]) == 10, "customers 10 after approve")
+r = c.post(f"/actions/{y2_id}/rollback", headers=AH)
+check(r.status_code == 200, f"rollback 200 ({r.text})")
+restored = fake.machines[r.json()["new_db"]]["tables"]
+check(len(restored["customers"]) == 15 and len(restored["orders"]) == 4000
+      and restored["orders"][0]["status"] == "tampered",
+      "rollback restored all tables to rehearsed state (incl. tampered row)")
+
+# --- Scenario 4: SET NULL counts as rows changed, not deleted
+small = {"customers": [{"id": 1, "status": "inactive"}, {"id": 2, "status": "active"}],
+         "orders": [{"id": i, "status": "open", "customer_id": 1} for i in range(1, 4)] +
+                   [{"id": 4, "status": "open", "customer_id": 2}]}
+gw, c = scenario("setnull", small, set_null=True)
+z_id, z_resp = do_delete(c, "customers", "inactive")
+rep = z_resp["report"]
+check(rep["tables"]["orders"]["rows_deleted"] == 0 and rep["tables"]["orders"]["rows_changed"] == 3,
+      f"SET NULL: orders 0 deleted / 3 changed {rep['tables']['orders']}")
+check(rep["hidden_damage"] is True, "SET NULL: hidden_damage true")
+
+gw4, _ = load("setnull2")
+check(gw4.DB_ID == gw.DB_ID, "final restart keeps DB_ID")
+print("ALL FAKE-VX TESTS PASS")

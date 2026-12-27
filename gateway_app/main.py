@@ -36,14 +36,16 @@ def create_action(body: dict = Body(...), x_agent_key: str = Header(None)):
     rid = secrets.token_hex(4)
     with config.lock:
         try:
-            state, before, after = rehearse(rid, table, delete)
+            states, damage, before, after = rehearse(rid, table, delete)
         except Exception as e:
             log("rehearsal_failed", request=rid, sql=delete, error=str(e))
             raise HTTPException(500, "rehearsal failed, action denied")
         report = {"table": table, "rows_before": before, "rows_after": after,
-                  "rows_deleted": before - after}
-        config.pending[rid] = {"table": table, "sql": delete, "state": state, "report": report,
-                               "reason": str(body.get("reason", ""))[:200]}
+                  "rows_deleted": before - after, "tables": damage,
+                  "hidden_damage": any(t != table and (d["rows_deleted"] or d["rows_changed"])
+                                       for t, d in damage.items())}
+        config.pending[rid] = {"table": table, "sql": delete, "state": states, "tables": list(damage),
+                               "report": report, "reason": str(body.get("reason", ""))[:200]}
         log("rehearsed", request=rid, sql=delete, report=report)
     return {"id": rid, "sql": delete, "report": report, "status": "waiting for approval"}
 
@@ -57,18 +59,21 @@ def approve(rid: str, x_approval_key: str = Header(None)):
             raise HTTPException(404, "no such pending request")
         try:
             point, disk = capture(f"restore-{rid}")
-            # Lock the table, stop if the data changed since rehearsal, then delete.
-            sql(config.DB_ID, f"begin; lock table {req['table']} in exclusive mode; "
-                              f"select 1 / (case when ({fingerprint_sql(req['table'])}) = '{req['state']}' "
+            # Lock EVERY rehearsed table, stop if any changed since rehearsal, then delete.
+            locks = " ".join(f'lock table "{t}" in exclusive mode;' for t in req["tables"])
+            checks = " and ".join(f"({fingerprint_sql(t)}) = '{req['state'][t]}'" for t in req["tables"])
+            sql(config.DB_ID, f"begin; {locks} "
+                              f"select 1 / (case when {checks} "
                               f"then 1 else 0 end); {req['sql']}; commit;")
         except Exception as e:
             log("apply_failed", request=rid, error=str(e))
             raise HTTPException(409, "not applied (data changed or a step failed), rehearse again")
         config.applied[rid] = {"table": req["table"], "sql": req["sql"], "report": req["report"],
-                               "restore_point": point, "restore_disk": disk, "state": req["state"],
+                               "restore_point": point, "restore_disk": disk, "states": req["state"],
+                               "tables": req["tables"],
                                "rows_before": req["report"]["rows_before"]}
         log("applied", request=rid, sql=req["sql"], restore_point=point, restore_disk=disk,
-            state=req["state"], report=req["report"])
+            state=req["state"], tables=req["tables"], report=req["report"])
     return {"status": "applied", "restore_point": point, "restore_disk": disk, "report": req["report"]}
 
 

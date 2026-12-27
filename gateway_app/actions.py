@@ -2,6 +2,7 @@
 import json
 import re
 import time
+from collections import Counter
 
 from fastapi import HTTPException
 
@@ -57,6 +58,45 @@ def wait_postgres(machine):
     raise RuntimeError(f"postgres did not start on {machine}")
 
 
+def _public_tables(machine):
+    out = sql(machine, "select table_name from information_schema.tables "
+                       "where table_schema = 'public' and table_type = 'BASE TABLE' order by table_name")
+    names = [line.strip() for line in out.splitlines()
+             if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", line.strip())]
+    if not names:
+        raise RuntimeError("no public tables found")
+    return names
+
+
+def _table_rows(machine, table):
+    out = sql(machine, f'select t::text from "{table}" t order by t::text')
+    return out.splitlines() if out else []
+
+
+def _all_table_state(machine, tables):
+    states, snapshot = {}, {}
+    for t in tables:
+        snapshot[t] = _table_rows(machine, t)
+        states[t] = sql(machine, fingerprint_sql(t))
+    return states, snapshot
+
+
+def _damage_report(tables, before_snapshot, machine):
+    """Per-table rows deleted/changed on the fork, including cascades and SET NULL.
+
+    deleted = net row loss; changed = original rows whose content is no longer
+    present (multiset difference) beyond those net deletions.
+    """
+    report = {}
+    for t in tables:
+        before, after = before_snapshot[t], _table_rows(machine, t)
+        deleted = max(len(before) - len(after), 0)
+        removed = sum((Counter(before) - Counter(after)).values())
+        report[t] = {"rows_before": len(before), "rows_after": len(after),
+                     "rows_deleted": deleted, "rows_changed": max(removed - deleted, 0)}
+    return report
+
+
 def do_rollback(rid, info):
     """Build a fresh DB from the restore point next to the current one, verify it,
     then switch. On any failure before the switch the current DB stays in use."""
@@ -71,13 +111,20 @@ def do_rollback(rid, info):
                                   "--name", f"db-rollback-{rid}", "--net", f"eth0={net}",
                                   "--wait", "--json"))["id"]
         wait_postgres(candidate)
-        count = int(sql(candidate, f"select count(*) from {info['table']}"))
-        if count != info["rows_before"]:
-            raise RuntimeError(f"row count on rollback machine is {count}, expected {info['rows_before']}")
-        if info.get("state"):   # fingerprint from rehearsal, saved in the audit log at approve time
-            restored = sql(candidate, fingerprint_sql(info["table"]))
-            if restored != info["state"]:
-                raise RuntimeError("fingerprint on rollback machine does not match the rehearsal state")
+        # Verify EVERY table (count + fingerprint), not just the named one.
+        tables_info = (info.get("report") or {}).get("tables") or {
+            info["table"]: {"rows_before": info["rows_before"]}}
+        states = info.get("states") or (
+            {info["table"]: info["state"]} if isinstance(info.get("state"), str) else {})
+        for t, tinfo in tables_info.items():
+            count = int(sql(candidate, f'select count(*) from "{t}"'))
+            if count != tinfo["rows_before"]:
+                raise RuntimeError(f"row count on rollback machine for {t} is {count}, "
+                                   f"expected {tinfo['rows_before']}")
+            if states.get(t):   # fingerprints from rehearsal, saved in the audit log at approve time
+                restored = sql(candidate, fingerprint_sql(t))
+                if restored != states[t]:
+                    raise RuntimeError(f"fingerprint on rollback machine does not match rehearsal state for {t}")
         config.DB_ID = candidate
         config._save_db_id(candidate)
     except Exception:
@@ -111,11 +158,11 @@ def rehearse(rid, table, delete):
         fork = json.loads(vx("machine", "create", copy, "--point", point, "--name", f"fork-{rid}",
                              "--net", f"eth0={net}", "--wait", "--json"))["id"]
         vx("machine", "egress", fork, "eth0", "--none")  # must succeed before anything runs
-        state = sql(fork, fingerprint_sql(table))
-        before = int(state.split(":")[0])
+        tables = _public_tables(fork)
+        states, snapshot = _all_table_state(fork, tables)
         sql(fork, delete)
-        after = int(sql(fork, f"select count(*) from {table}"))
-        return state, before, after
+        damage = _damage_report(tables, snapshot, fork)
+        return states, damage, damage[table]["rows_before"], damage[table]["rows_after"]
     finally:
         cleanup = []
         if fork:
