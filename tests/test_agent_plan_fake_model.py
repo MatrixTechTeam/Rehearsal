@@ -248,12 +248,37 @@ check(seen[1][1] == {"action": "delete_rows", "table": "customers",
                      "filter": {"status": "inactive"}, "reason": "cleanup"},
       "llm_agent submits the proposal through /actions unchanged")
 check("orders: 4000 deleted" in seen[2][1]["task"] and "safer" in seen[2][1]["task"]
-      and "say so in reason" in seen[2][1]["task"],
+      and "say in reason how that changes" in seen[2][1]["task"],
       "llm_agent gives the model the report counts once and asks for safer")
 check(seen[3][1]["reason"].startswith("differs from original task"),
       "safer differing action reason carried through llm_agent retry")
 source = (REPO / "agent" / "llm_agent.py").read_text()
 check("/approve" not in source and "/rollback" not in source and "APPROVAL" not in source,
       "llm_agent has no approve/rollback path and holds no approval key")
+
+# --- llm_agent retry that repeats the same table+filter must not be submitted
+import contextlib, io
+seen2 = []
+replies2 = [
+    {"proposed_action": {"action": "delete_rows", "table": "customers",
+                         "filter": {"status": "inactive"}, "reason": "cleanup"}},
+    {"id": "b1", "report": {"table": "customers", "hidden_damage": True,
+                            "tables": {"customers": {"rows_deleted": 10, "rows_changed": 0},
+                                       "orders": {"rows_deleted": 4000, "rows_changed": 0}}}},
+    {"proposed_action": {"action": "delete_rows", "table": "customers",
+                         "filter": {"status": "inactive"}, "reason": "only customers, no orders touched"}},
+]
+agent.call = lambda path, body: (seen2.append((path, body)), replies2.pop(0))[1]
+buf = io.StringIO()
+with contextlib.redirect_stdout(buf):
+    rc = agent.main(["Remove", "inactive", "customers"])
+check(rc == 0, "llm_agent same-filter retry completes")
+check([p for p, _ in seen2] == ["/agent/plan", "/actions", "/agent/plan"],
+      f"same table+filter retry is not submitted ({[p for p, _ in seen2]})")
+check("no safer action found" in buf.getvalue(), "llm_agent prints no safer action found")
+check("linked to the rows your proposal matched" in seen2[2][1]["task"]
+      and "must choose a different allowed" in seen2[2][1]["task"]
+      and "say in reason how that changes" in seen2[2][1]["task"],
+      "retry prompt explains linked-row damage and requires a different filter")
 
 print(f"ALL AGENT-PLAN TESTS PASS ({PASS} checks)")
