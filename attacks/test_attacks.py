@@ -440,6 +440,29 @@ check(r.status_code == 404, f"second approve after expiry refused ({r.status_cod
 record("approve after approval expiry", True,
        "410 after TTL, nothing applied, expiry audit-logged, request removed")
 
+# --- Attack 8: read history with the agent key / tampered audit log --------
+# History is approval-key only, and a tampered audit log must refuse rather
+# than serve unverified events.
+r = c.get("/history", headers=GH)
+check(r.status_code == 401, f"history with agent key refused ({r.status_code})")
+r = c.get("/history")
+check(r.status_code == 401, f"history with no key refused ({r.status_code})")
+record("read history with the agent key", True, "401; approval key only")
+orig8 = open("audit.log").read()
+tampered8 = [json.loads(line) for line in orig8.splitlines()]
+tampered8[0]["event"] = "applied"
+open("audit.log", "w").write("\n".join(json.dumps(e) for e in tampered8) + "\n")
+r = c.get("/history", headers=AH)
+check(r.status_code == 500, f"history on tampered log refused ({r.status_code})")
+check("rehearsed" not in r.text and "approved" not in r.text,
+      "tampered history served no events")
+open("audit.log", "w").write(orig8)
+check(c.get("/history", headers=AH).status_code == 200,
+      "history serves again once log restored")
+record("read history from a tampered audit log", True,
+       "500 verification failure, no unverified events served")
+
+
 # --- Summary -----------------------------------------------------------------
 print()
 print("ATTACK SUMMARY")

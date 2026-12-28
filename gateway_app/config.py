@@ -19,20 +19,30 @@ GEMINI_MODEL = os.environ.get("GEMINI_MODEL") or "gemini-2.5-flash"
 LOG = "audit.log"
 
 
+def _parse_positive_int(name, raw, default):
+    if raw is None or raw == "":
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        raise SystemExit(f"{name} must be a positive integer, got {raw!r}")
+    if value <= 0:
+        raise SystemExit(f"{name} must be a positive integer, got {raw!r}")
+    return value
+
+
 def _parse_ttl(raw):
     """APPROVAL_TTL_SECONDS: seconds a pending approval stays approvable."""
-    if raw is None or raw == "":
-        return 600
-    try:
-        ttl = int(raw)
-    except ValueError:
-        raise SystemExit(f"APPROVAL_TTL_SECONDS must be a positive integer, got {raw!r}")
-    if ttl <= 0:
-        raise SystemExit(f"APPROVAL_TTL_SECONDS must be a positive integer, got {raw!r}")
-    return ttl
+    return _parse_positive_int("APPROVAL_TTL_SECONDS", raw, 600)
+
+
+def _parse_risk_rows(raw):
+    """RISK_ROWS: rows lost from one table that alone makes a request high risk."""
+    return _parse_positive_int("RISK_ROWS", raw, 100)
 
 
 APPROVAL_TTL_SECONDS = _parse_ttl(os.environ.get("APPROVAL_TTL_SECONDS"))
+RISK_ROWS = _parse_risk_rows(os.environ.get("RISK_ROWS"))
 now = time.time   # injectable clock; tests replace config.now
 
 lock = threading.Lock()   # one operation at a time

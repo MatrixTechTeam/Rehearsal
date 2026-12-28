@@ -468,4 +468,107 @@ check(r.status_code == 200, "expiry: rollback of applied action still works afte
 check(len(fake.machines[gw6.DB_ID]["tables"]["orders"]) == 6000,
       "expiry: rollback restored 6000 orders")
 
+# --- Scenario: risk + expires_in on GET /actions, GET /history -----------
+os.environ.pop("RISK_ROWS", None)
+def risk_seed():
+    customers = ([{"id": i, "status": "inactive"} for i in range(1, 11)] +
+                 [{"id": i, "status": "closed"} for i in range(11, 16)])
+    # orders: 1000 rows; test=99 (under both thresholds), real=901
+    orders = ([{"id": i, "status": "test", "customer_id": 11} for i in range(1, 100)] +
+              [{"id": i, "status": "real", "customer_id": 11} for i in range(100, 1001)])
+    return {"customers": customers, "orders": orders}
+
+gw7, c7 = scenario("risk-history", risk_seed())
+check(gw7.RISK_ROWS == 100, "risk: default RISK_ROWS is 100")
+check(gw7._parse_risk_rows("5") == 5, "risk: RISK_ROWS override parses")
+for bad in ("soon", "0", "-5", "1.5"):
+    try:
+        gw7._parse_risk_rows(bad)
+    except SystemExit as e:
+        check("RISK_ROWS" in str(e), f"risk: invalid RISK_ROWS {bad!r} refused clearly")
+    else:
+        check(False, f"risk: invalid RISK_ROWS {bad!r} should be refused")
+from gateway_app import main as gw_main
+def rep(before, deleted, hidden=False):
+    return {"hidden_damage": hidden,
+            "tables": {"orders": {"rows_before": before, "rows_deleted": deleted,
+                                  "rows_changed": 0}}}
+check(gw_main.risk_of(rep(1000, 99)) == "normal", "risk: 99 rows of 1000 is normal")
+check(gw_main.risk_of(rep(1000, 100)) == "high", "risk: exactly RISK_ROWS=100 is high")
+check(gw_main.risk_of(rep(100, 49)) == "normal", "risk: 49% loss is normal")
+check(gw_main.risk_of(rep(100, 50)) == "high", "risk: exactly 50% loss is high")
+check(gw_main.risk_of(rep(0, 0)) == "normal", "risk: empty table is normal")
+check(gw_main.risk_of(rep(10, -5)) == "normal", "risk: row gain is normal")
+check(gw_main.risk_of(rep(1000, 1, hidden=True)) == "high", "risk: hidden damage is high")
+gw7.RISK_ROWS = 99
+check(gw_main.risk_of(rep(1000, 99)) == "high", "risk: RISK_ROWS override lowers threshold")
+gw7.RISK_ROWS = 100
+
+clock7 = [3_000_000.0]
+gw7.now = lambda: clock7[0]
+gw7.APPROVAL_TTL_SECONDS = 600
+normal_id, _ = do_delete(c7, "orders", "test")   # 99 of 1000, no hidden damage
+listed = c7.get("/actions", headers=AH).json()
+check(len(listed) == 1 and listed[0]["risk"] == "normal",
+      f"risk: listed pending item risk normal ({listed})")
+check(listed[0]["expires_in"] == 600, "expires_in: full TTL at creation")
+clock7[0] += 61
+listed = c7.get("/actions", headers=AH).json()
+check(listed[0]["expires_in"] == 539, "expires_in: decreases with time")
+check(c7.get("/actions", headers=GH).status_code == 401,
+      "actions list: agent key still refused")
+check(c7.post(f"/actions/{normal_id}/reject", headers=AH).status_code == 200,
+      "history setup: reject normal request")
+
+high_id, _ = do_delete(c7, "orders", "real")     # 901 rows: over RISK_ROWS
+listed = c7.get("/actions", headers=AH).json()
+check(listed[0]["risk"] == "high", "risk: listed pending item risk high by rows")
+check(c7.post(f"/actions/{high_id}/approve", headers=AH).status_code == 200,
+      "history setup: approve high request")
+check(c7.post(f"/actions/{high_id}/rollback", headers=AH).status_code == 200,
+      "history setup: rollback approved request")
+
+stale_id, _ = do_delete(c7, "orders", "test")
+clock7[0] += 601
+check(c7.get("/actions", headers=AH).json() == [],
+      "expires_in: expired item pruned, never negative")
+
+for headers, label in ((GH, "agent key"), ({"X-Approval-Key": "wrong-key-123"}, "wrong key"),
+                       ({}, "no key")):
+    check(c7.get("/history", headers=headers).status_code == 401,
+          f"history: {label} refused 401")
+r = c7.get("/history", headers=AH)
+check(r.status_code == 200, "history: approval key accepted")
+hist = r.json()
+kinds = [e["event"] for e in hist]
+check(kinds == ["expired", "rehearsed", "rolled_back", "approved", "rehearsed",
+                "rejected", "rehearsed"],
+      f"history: newest first, all five event types ({kinds})")
+check(hist[0]["request"] == stale_id and hist[3]["request"] == high_id,
+      "history: request ids match")
+body = r.text
+check(os.environ["APPROVAL_KEY"] not in body and os.environ["AGENT_KEY"] not in body,
+      "history: no keys in response")
+check(all(k not in e for e in hist for k in ("hash", "prev", "state",
+                                             "restore_point", "restore_disk", "error")),
+      "history: no chain internals, fingerprints or restore ids")
+check(c7.get("/history?limit=2", headers=AH).json() == hist[:2],
+      "history: limit caps response, newest kept")
+check(c7.get("/history?limit=0", headers=AH).status_code == 400,
+      "history: limit below 1 refused")
+check(c7.get("/history?limit=501", headers=AH).status_code == 400,
+      "history: limit above max refused")
+
+orig7 = open("audit.log").read()
+tampered7 = [json.loads(l) for l in orig7.splitlines()]
+tampered7[0]["event"] = "approved"
+open("audit.log", "w").write("\n".join(json.dumps(e) for e in tampered7) + "\n")
+r = c7.get("/history", headers=AH)
+check(r.status_code == 500 and "verification failed" in r.json()["detail"],
+      f"history: tampered audit log refused, no events served ({r.status_code})")
+open("audit.log", "w").write(orig7)
+check(c7.get("/history", headers=AH).status_code == 200,
+      "history: restored log serves again")
+
+
 print("ALL FAKE-VX TESTS PASS")

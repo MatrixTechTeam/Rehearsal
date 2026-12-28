@@ -2,6 +2,7 @@
 
 The approval screen is the React app in web/, built to web/dist and mounted last.
 """
+import math
 import secrets
 from pathlib import Path
 
@@ -10,7 +11,7 @@ from fastapi.staticfiles import StaticFiles
 
 from . import config, planner
 from .actions import build_delete, capture, do_rollback, rehearse
-from .audit import load_applied, log
+from .audit import load_applied, log, verify as verify_audit
 from .vxclient import fingerprint_sql, sql
 
 app = FastAPI()
@@ -53,14 +54,92 @@ def _prune_expired():
             _expire(rid)
 
 
+def risk_of(report):
+    """'high' if hidden damage, or any table loses at least RISK_ROWS rows,
+    or at least half its rows. Computed from the stored rehearsal report;
+    listing never re-runs a rehearsal. A table that started empty, or that
+    gains rows, cannot trigger the loss rules."""
+    if report.get("hidden_damage"):
+        return "high"
+    for damage in (report.get("tables") or {}).values():
+        before = damage.get("rows_before") or 0
+        deleted = damage.get("rows_deleted") or 0
+        if deleted <= 0:
+            continue
+        if deleted >= config.RISK_ROWS:
+            return "high"
+        if before > 0 and deleted * 2 >= before:
+            return "high"
+    return "normal"
+
+
 @app.get("/actions")
 def list_actions(x_approval_key: str = Header(None)):
     check_key(x_approval_key)
     with config.lock:
         _prune_expired()
+        at = config.now()
         return [{"id": rid, "sql": q["sql"], "reason": q["reason"], "report": q["report"],
-                 "expires_at": q["created_at"] + config.APPROVAL_TTL_SECONDS}
+                 "expires_at": q["created_at"] + config.APPROVAL_TTL_SECONDS,
+                 "expires_in": max(0, math.ceil(
+                     q["created_at"] + config.APPROVAL_TTL_SECONDS - at)),
+                 "risk": risk_of(q["report"])}
                 for rid, q in list(config.pending.items())]
+
+
+# Audit event name -> history event name. Only these are served; internal
+# events (fork_hardened, cleanup_failed, *_failed, rollback_refused) stay
+# in the log for operators and are not history.
+_HISTORY_EVENTS = {"rehearsed": "rehearsed", "applied": "approved",
+                   "rejected": "rejected", "expired": "expired",
+                   "rolled_back": "rolled_back"}
+HISTORY_LIMIT_DEFAULT = 100
+HISTORY_LIMIT_MAX = 500
+
+
+@app.get("/history")
+def history(limit: int = HISTORY_LIMIT_DEFAULT,
+            x_approval_key: str = Header(None)):
+    """Newest first, from the verified audit log. Approval key only.
+
+    The whole chain and head file are verified before anything is served;
+    a tampered log refuses with 500 rather than serving unverified events.
+    Only safe fields leave: no keys, no row data, and no chain internals
+    (hash/prev), fingerprints (state), restore ids or error strings.
+    Response is capped: limit defaults to 100, maximum 500.
+    """
+    check_key(x_approval_key)
+    if limit < 1 or limit > HISTORY_LIMIT_MAX:
+        raise HTTPException(400, f"limit must be between 1 and {HISTORY_LIMIT_MAX}")
+    with config.lock:
+        try:
+            entries = verify_audit()
+        except SystemExit:
+            raise HTTPException(
+                500, "audit log verification failed, history refused; "
+                     "inspect audit.log and audit.log.head")
+        events = []
+        for entry in reversed(entries):
+            kind = _HISTORY_EVENTS.get(entry.get("event"))
+            if kind is None:
+                continue
+            report = entry.get("report") or {}
+            event = {"event": kind, "time": entry.get("time"),
+                     "request": entry.get("request")}
+            if report.get("table"):
+                event["table"] = report["table"]
+            if "rows_deleted" in report:
+                event["rows_deleted"] = report["rows_deleted"]
+            if "hidden_damage" in report:
+                event["hidden_damage"] = report["hidden_damage"]
+            if entry.get("sql"):
+                event["sql"] = entry["sql"]
+            if kind == "expired" and "ttl_seconds" in entry:
+                event["ttl_seconds"] = entry["ttl_seconds"]
+            events.append(event)
+            if len(events) >= limit:
+                break
+        return events
 
 
 @app.post("/actions")
