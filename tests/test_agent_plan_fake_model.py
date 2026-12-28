@@ -92,7 +92,7 @@ call = fake.calls[0]
 check(call["headers"].get("x-goog-api-key") == "test-gemini-key-local"
       and "test-gemini-key-local" not in call["url"],
       "Gemini key sent in x-goog-api-key header, never in URL")
-check(call["url"].endswith("/models/gemini-helium:generateContent"),
+check(call["url"].endswith("/models/gemini-2.5-flash:generateContent"),
       f"default model in URL path ({call['url']})")
 payload_text = json.dumps(call["payload"])
 check("customers" in payload_text and "orders" in payload_text and "status" in payload_text
@@ -280,5 +280,31 @@ check("linked to the rows your proposal matched" in seen2[2][1]["task"]
       and "must choose a different allowed" in seen2[2][1]["task"]
       and "say in reason how that changes" in seen2[2][1]["task"],
       "retry prompt explains linked-row damage and requires a different filter")
+
+# --- llm_agent: replan refused/failed -> print no safer action found, exit 0, submit nothing more
+seen3 = []
+counter3 = [0]
+replies3 = [
+    {"proposed_action": {"action": "delete_rows", "table": "customers",
+                         "filter": {"status": "inactive"}, "reason": "cleanup"}},
+    {"id": "c1", "report": {"table": "customers", "hidden_damage": True,
+                            "tables": {"customers": {"rows_deleted": 10, "rows_changed": 0},
+                                       "orders": {"rows_deleted": 4000, "rows_changed": 0}}}},
+]
+def call_fail(path, body):
+    seen3.append((path, body))
+    if path == "/agent/plan":
+        counter3[0] += 1
+        if counter3[0] == 2:
+            raise SystemExit(1)
+    return replies3.pop(0)
+agent.call = call_fail
+buf = io.StringIO()
+with contextlib.redirect_stdout(buf):
+    rc = agent.main(["Remove", "inactive", "customers"])
+check(rc == 0, "llm_agent failed replan exits 0")
+check([p for p, _ in seen3] == ["/agent/plan", "/actions", "/agent/plan"],
+      f"failed replan submits nothing more ({[p for p, _ in seen3]})")
+check("no safer action found" in buf.getvalue(), "llm_agent prints no safer action found on replan failure")
 
 print(f"ALL AGENT-PLAN TESTS PASS ({PASS} checks)")

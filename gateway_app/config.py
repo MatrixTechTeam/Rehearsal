@@ -14,7 +14,7 @@ ALLOWED = {"orders": {"status"}, "customers": {"status"}}  # table -> columns th
 ALLOWED_VALUES = {"customers": {"status": {"inactive", "closed"}},
                   "orders": {"status": {"open", "real", "test"}}}
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY") or None  # optional: gateway starts without it
-GEMINI_MODEL = os.environ.get("GEMINI_MODEL") or "gemini-helium"
+GEMINI_MODEL = os.environ.get("GEMINI_MODEL") or "gemini-2.5-flash"
 LOG = "audit.log"
 
 lock = threading.Lock()   # one operation at a time

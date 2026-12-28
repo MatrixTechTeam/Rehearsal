@@ -89,7 +89,14 @@ def main(argv):
                       f"table/filter, and say in reason how that changes the "
                       f"original task. Propose a safer delete_rows action "
                       f"that avoids the hidden damage.")
-        safer_action = get_proposal(safer_task)
+        try:
+            safer_action = get_proposal(safer_task)
+        except SystemExit:
+            print("no safer action found: the model proposal was refused or failed")
+            return 0
+        if not safer_action.get("table") or not safer_action.get("filter"):
+            print("no safer action found: model proposal was incomplete")
+            return 0
         if (safer_action.get("table"), safer_action.get("filter")) == \
                 (first_action.get("table"), first_action.get("filter")):
             print("no safer action found: model repeated the same table and filter")
