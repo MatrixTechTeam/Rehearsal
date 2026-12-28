@@ -88,7 +88,8 @@ def build_request(task):
             "status value. Note: customers.status 'closed' means closed "
             "accounts, which is not the same as 'inactive'. If your proposed "
             "action differs from the original task (for example a safer "
-            "alternative), say so plainly in reason and name the difference.\n"
+            "alternative), say so plainly in reason and name the difference. "
+            "Keep reason under 200 characters.\n"
             f"Allowed tables, filter columns and values: {_allowed_text()}.\n"
             f"Task: {task}"}]}],
         "tools": [{"functionDeclarations": [{
@@ -104,8 +105,8 @@ def build_request(task):
                                "properties": {c: {"type": "string", "enum": value_enum}
                                               for c in columns}},
                     "reason": {"type": "string",
-                               "description": "Why this action. If it differs from "
-                                              "the original task, say so here."},
+                               "description": "Why this action, under 200 characters. "
+                                              "If it differs from the original task, say so here."},
                 },
                 "required": ["table", "filter", "reason"],
             },
