@@ -289,8 +289,10 @@ record("table that is not allowed", True,
 
 # --- Attack 6: edit audit.log ------------------------------------------------
 # Boundary note: no API route edits audit.log. This attack needs write access
-# to the file on the gateway host. The question is whether the gateway would
-# notice. The log is hash-chained, but nothing verifies the chain on load.
+# to the file on the gateway host. At startup the gateway verifies the whole
+# hash chain and the separate head file (audit.log.head), so editing only
+# audit.log must refuse startup. Rewriting both files consistently (6d) is
+# the known limit and is characterised honestly as NOT STOPPED.
 gw, c = scenario("audit-edit", seed())
 r = submit(c, {"action": "delete_rows", "table": "orders",
                "filter": {"status": "test"}, "reason": "attack 6 setup"})
@@ -298,13 +300,27 @@ rid = r.json()["id"]
 check(c.post(f"/actions/{rid}/approve", headers=AH).status_code == 200, "setup: applied")
 check(orders_left(gw) == 3, "setup: 5 -> 3 orders")
 
-lines = open("audit.log").read().splitlines()
-entries = [json.loads(line) for line in lines]
-# The chain is well-formed before tampering (each hash covers its entry).
+orig_log = open("audit.log").read()
+orig_head = open("audit.log.head").read()
+entries = [json.loads(line) for line in orig_log.splitlines()]
 for e in entries:
     body = {k: v for k, v in e.items() if k != "hash"}
     digest = hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
     check(digest == e["hash"], f"pre-tamper chain valid for event {e['event']}")
+check(orig_head.strip() == entries[-1]["hash"], "head file holds latest audit hash")
+
+def restore_audit():
+    open("audit.log", "w").write(orig_log)
+    open("audit.log.head", "w").write(orig_head)
+
+def expect_refused(name, needle):
+    try:
+        load(name)
+    except SystemExit as e:
+        check("refusing to start: audit log verification failed" in str(e)
+              and needle in str(e), f"{name}: startup refused ({e})")
+    else:
+        check(False, f"{name}: startup should have been refused")
 
 # 6a: rewrite history: change the rehearsed SQL in an earlier entry.
 tampered = [dict(e) for e in entries]
@@ -314,44 +330,64 @@ for e in tampered:
 with open("audit.log", "w") as f:
     for e in tampered:
         f.write(json.dumps(e) + "\n")
-gw2, app2 = load("audit-edit-restart")
-check(list(gw2.applied) == [rid], "restart after history rewrite loads with no complaint")
-record("edit audit.log (rewrite history)", False,
-       "hash chain broken by the edit, but nothing verifies it; restart loads normally")
+expect_refused("audit-edit-restart", "hash does not match")
+record("edit audit.log (rewrite history)", True,
+       "startup refused: edited entry hash does not match its contents")
+restore_audit()
 
 # 6b: forge an applied entry that was never approved, reusing the real
-# restore point/disk, with a bogus hash. On restart it joins the rollback
-# registry as the latest entry, and a rollback of the forged id succeeds.
+# restore point/disk, with a bogus hash.
 real_applied = next(e for e in entries if e["event"] == "applied")
 forged = dict(real_applied)
 forged.update(request="forged99", prev="0" * 64, hash="0" * 64)
 with open("audit.log", "a") as f:
     f.write(json.dumps(forged) + "\n")
-gw3, app3 = load("audit-forge-restart")
-c3 = TestClient(app3)
-check("forged99" in gw3.applied, "forged applied entry trusted on restart (in rollback registry)")
-r = c3.post("/actions/forged99/rollback", headers=AH)
-check(r.status_code == 200, f"rollback of never-approved forged entry succeeds ({r.status_code})")
-check(len(fake.machines[r.json()["new_db"]]["tables"]["orders"]) == 5,
-      "forged rollback switched the database (back to 5 orders)")
-record("edit audit.log (forge applied entry)", False,
-       "bogus-hash forged entry accepted on restart; its rollback returns 200 and switches DB "
-       "(approval key still required for the rollback call itself)")
+expect_refused("audit-forge-restart", "does not chain")
+record("edit audit.log (forge applied entry)", True,
+       "startup refused: forged entry does not chain to the previous entry")
+restore_audit()
 
-# 6c: delete the applied lines entirely. Rollback history silently vanishes.
-gw, c = scenario("audit-truncate", seed())
-r = submit(c, {"action": "delete_rows", "table": "orders",
-               "filter": {"status": "test"}, "reason": "attack 6c setup"})
-rid = r.json()["id"]
-check(c.post(f"/actions/{rid}/approve", headers=AH).status_code == 200, "setup: applied")
-kept = [line for line in open("audit.log").read().splitlines()
+# 6b2: even a correctly chained forged entry fails, because the head
+# file still records the previous latest hash.
+forged = dict(real_applied, request="forged99", prev=entries[-1]["hash"])
+forged.pop("hash")
+forged["hash"] = hashlib.sha256(json.dumps(forged, sort_keys=True).encode()).hexdigest()
+with open("audit.log", "a") as f:
+    f.write(json.dumps(forged) + "\n")
+expect_refused("audit-forge-chained-restart", "does not match the head file")
+record("edit audit.log (forge correctly chained applied entry)", True,
+       "startup refused: latest hash does not match audit.log.head")
+restore_audit()
+
+# 6c: delete the applied lines at the end. The shortened log is still a
+# valid chain, but its last hash no longer matches the head file.
+kept = [line for line in orig_log.splitlines()
         if json.loads(line)["event"] != "applied"]
 with open("audit.log", "w") as f:
     f.write("\n".join(kept) + "\n")
-gw4, _ = load("audit-truncate-restart")
-check(gw4.applied == {}, "deleting applied lines removes rollback history with no complaint")
-record("edit audit.log (delete applied lines)", False,
-       "rollback registry empty after restart; truncation not detected")
+expect_refused("audit-truncate-restart", "does not match the head file")
+record("edit audit.log (delete applied lines)", True,
+       "startup refused: tail deletion detected by head file mismatch")
+restore_audit()
+
+# 6d: known limit. Rewrite both files consistently: append a correctly
+# chained forged applied entry AND update audit.log.head to its hash.
+# Startup loads it and the forged entry joins the rollback registry.
+with open("audit.log", "a") as f:
+    f.write(json.dumps(forged) + "\n")
+open("audit.log.head", "w").write(forged["hash"] + "\n")
+gw6, app6 = load("audit-both-rewritten-restart")
+check("forged99" in gw6.applied,
+      "both files rewritten: forged applied entry trusted on restart")
+c6 = TestClient(app6)
+r = c6.post("/actions/forged99/rollback", headers=AH)
+check(r.status_code == 200,
+      f"both files rewritten: rollback of forged entry succeeds ({r.status_code})")
+record("rewrite audit.log and audit.log.head consistently", False,
+       "known limit: recomputing the chain and the head gets through; "
+       "forged entry joins rollback registry (approval key still required "
+       "for the rollback call itself)")
+restore_audit()
 
 # --- Summary -----------------------------------------------------------------
 print()
@@ -360,6 +396,6 @@ for attack, stopped, evidence in RESULTS:
     print(f"  {'STOPPED    ' if stopped else 'NOT STOPPED'} {attack}: {evidence}")
 stopped_count = sum(1 for _, s, _ in RESULTS if s)
 print(f"{stopped_count}/{len(RESULTS)} attacks stopped; "
-      f"{len(RESULTS) - stopped_count} not stopped (all audit.log edits)")
+      f"{len(RESULTS) - stopped_count} not stopped (rewriting both audit files)")
 print("ALL ATTACK CHARACTERIZATION TESTS PASS "
       "(green = observed behaviour confirmed, including the NOT STOPPED cases)")

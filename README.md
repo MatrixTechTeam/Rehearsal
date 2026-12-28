@@ -73,9 +73,15 @@ changed rather than deleted (also covered by the tests).
    it. The old machine is stopped, not deleted. One rollback clears the
    older rollback entries too.
 7. **Audit log.** Rehearsals, approvals, rejections, rollbacks and failures
-   are appended to `audit.log` as hash-chained JSON lines. On restart, the
-   rollback registry is rebuilt from the log. See the known limits below:
-   the chain is written but never verified.
+   are appended to `audit.log` as hash-chained JSON lines, and the latest
+   hash is kept in a separate file, `audit.log.head`. At startup the whole
+   chain is verified and the latest hash is checked against the head file
+   before anything in the log is trusted; if an entry was edited, forged
+   or removed, including lines deleted from the end, the gateway refuses
+   to start with a clear message. An existing valid log written before the
+   head file existed still loads, and the head file is backfilled after
+   verification. On restart, the rollback registry is rebuilt from the
+   verified log. See the known limits below.
 
 ## How to run it
 
@@ -136,17 +142,23 @@ is not covered by those tests.
   tables, columns, operators or action types. That narrowness is what makes
   the injection and disallowed-table attacks fail, and it also limits what
   the gateway can rehearse.
-- **`audit.log` tampering is not detected.** The log is hash-chained when
-  written, but nothing verifies the chain when it is read. The attack tests
-  show that, given write access to the file on the gateway host, rewriting
-  an entry, forging an `applied` entry, or deleting the `applied` lines all
-  go unnoticed on restart, and a forged entry joins the rollback registry.
-  No API route edits the log; this needs file access. The approval key is
-  still required to call rollback.
+- **Rewriting both audit files gets through.** Startup verification detects
+  edits, forgeries and deletions in `audit.log` alone, including deleting
+  lines from the end, because the latest hash must match `audit.log.head`.
+  But someone who can rewrite both `audit.log` and `audit.log.head`
+  consistently, recomputing the chain and the head, can still get through:
+  the attack tests show a forged `applied` entry then joins the rollback
+  registry. No API route edits either file; this needs file access to
+  both on the gateway host. The approval key is still required to call
+  rollback. One operational consequence of failing closed: if the process
+  dies after appending to `audit.log` but before updating the head file,
+  the next startup refuses to start, because a lagging head is
+  indistinguishable from a forged appended entry. An operator must inspect
+  the log before restarting.
 - **Pending requests live in memory.** A gateway restart loses requests
   waiting for approval (they must be submitted and rehearsed again). Applied
-  requests are rebuilt from `audit.log`, subject to the tampering limit
-  above. Pending requests do not expire.
+  requests are rebuilt from the verified `audit.log`, subject to the
+  both-files limit above. Pending requests do not expire.
 - **Rollback is latest only.** Only the most recent applied request can be
   rolled back, and one rollback clears the older entries. Rollback switches
   to a new database machine built from the restore point; anything written
@@ -156,7 +168,9 @@ is not covered by those tests.
   rehearsed again. The fingerprint check is a row count plus an MD5-based
   hash of the rows, computed in SQL; it detects change, it is not a
   signature.
-- **Attack results.** The attack tests currently show 5 of 8 attacks
+- **Attack results.** The attack tests currently show 9 of 10 attacks
   stopped: approving with the agent key, reusing an approval, an empty
-  filter, an injected filter, and a disallowed table. The 3 not stopped are
-  all `audit.log` edits. See `attacks/README.md` for the evidence.
+  filter, an injected filter, a disallowed table, and editing, forging or
+  truncating `audit.log` alone. The 1 not stopped is rewriting both
+  `audit.log` and `audit.log.head` consistently. See `attacks/README.md`
+  for the evidence.

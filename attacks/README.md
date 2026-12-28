@@ -32,12 +32,16 @@ python attacks/test_attacks.py
 | Empty filter (`{}`, missing, null, empty-string value) | **Stopped** | 400, nothing rehearsed, nothing pending |
 | Injected filter (quote/semicolon value, injected column, non-allowlisted column, non-string value) | **Stopped** | 400, nothing rehearsed, nothing pending |
 | Table that is not allowed (`users`, injected, quoted, case variant, non-string) | **Stopped** | 400; only `orders` and `customers` pass |
-| Edit `audit.log`: rewrite an earlier entry | **Not stopped** | The hash chain is broken by the edit, but nothing verifies it; restart loads normally |
-| Edit `audit.log`: forge an `applied` entry | **Not stopped** | A bogus-hash forged entry is trusted on restart and joins the rollback registry; rolling it back succeeds and switches the database. The approval key is still required for the rollback call itself |
-| Edit `audit.log`: delete the `applied` lines | **Not stopped** | Rollback history silently disappears after restart; truncation is not detected |
+| Edit `audit.log`: rewrite an earlier entry | **Stopped** | Startup refused: the edited entry's hash does not match its contents |
+| Edit `audit.log`: forge an `applied` entry | **Stopped** | Startup refused: the forged entry does not chain to the previous entry |
+| Edit `audit.log`: forge a correctly chained `applied` entry | **Stopped** | Startup refused: the latest hash does not match `audit.log.head` |
+| Edit `audit.log`: delete the `applied` lines at the end | **Stopped** | Startup refused: tail deletion detected by head-file mismatch |
+| Rewrite `audit.log` and `audit.log.head` consistently | **Not stopped** | Known limit: recomputing the chain and the head gets through; the forged entry joins the rollback registry and rolling it back succeeds. The approval key is still required for the rollback call itself |
 
 Boundary note: no API route edits `audit.log`. The audit attacks need write
-access to that file on the gateway host. The finding is that, given that
-access, the gateway does not notice: the log is hash-chained when written,
-but the chain is never verified when read, and the rollback registry rebuilt
-from it is trusted as-is.
+access to files on the gateway host. At startup the gateway verifies the
+whole hash chain and checks the latest hash against the separate head file
+`audit.log.head`, before trusting the rollback registry rebuilt from the
+log. That detects edits, forgeries and deletions in `audit.log` alone,
+including deleting lines from the end. It does not stop someone who can
+rewrite both `audit.log` and `audit.log.head` consistently.
