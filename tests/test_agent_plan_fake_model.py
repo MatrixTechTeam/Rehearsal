@@ -106,6 +106,19 @@ check(len(decl) == 1 and decl[0]["name"] == "delete_rows"
       and call["payload"]["toolConfig"]["functionCallingConfig"]["mode"] == "ANY",
       "one fixed delete_rows tool, forced function calling")
 check(call["timeout"] == planner.MODEL_TIMEOUT_SECONDS, "model call has a timeout")
+props = decl[0]["parameters"]["properties"]
+check(props["filter"]["properties"]["status"]["enum"] ==
+      ["closed", "inactive", "open", "real", "test"],
+      "status enum in tool schema is the union of allowed values")
+check(decl[0]["parameters"]["required"] == ["table", "filter", "reason"],
+      "reason is required in tool schema")
+prompt = call["payload"]["contents"][0]["parts"][0]["text"]
+check("customers.status one of: closed, inactive" in prompt
+      and "orders.status one of: open, real, test" in prompt,
+      "prompt states allowed values per table.column")
+check("'closed' means closed accounts" in prompt and "not the same as 'inactive'" in prompt
+      and "differs from the original task" in prompt and "in reason" in prompt,
+      "prompt explains closed vs inactive and differing-action reason")
 
 # --- Agent key only: approval key, wrong key and no key are refused, model untouched
 fake = FakeModel()
@@ -121,20 +134,20 @@ bad_cases = [
     ("text instead of a tool call",
      (200, {"candidates": [{"content": {"parts": [{"text": "sure!"}]}}]})),
     ("wrong tool name", (200, model_reply({"table": "customers",
-                                           "filter": {"status": "inactive"}}, name="drop_table"))),
+                                           "filter": {"status": "inactive"}, "reason": "x"}, name="drop_table"))),
     ("args not an object", (200, model_reply("customers"))),
     ("unexpected field", (200, model_reply({"table": "customers",
-                                            "filter": {"status": "inactive"}, "sql": "delete"}))),
+                                            "filter": {"status": "inactive"}, "reason": "x", "sql": "delete"}))),
     ("disallowed table", (200, model_reply({"table": "users",
-                                            "filter": {"status": "inactive"}}))),
-    ("empty filter", (200, model_reply({"table": "customers", "filter": {}}))),
-    ("missing filter", (200, model_reply({"table": "customers"}))),
+                                            "filter": {"status": "inactive"}, "reason": "x"}))),
+    ("empty filter", (200, model_reply({"table": "customers", "filter": {}, "reason": "x"}))),
+    ("missing filter", (200, model_reply({"table": "customers", "reason": "x"}))),
     ("disallowed column", (200, model_reply({"table": "customers",
-                                             "filter": {"email": "a@b.c"}}))),
+                                             "filter": {"email": "a@b.c"}, "reason": "x"}))),
     ("non-string filter value", (200, model_reply({"table": "customers",
-                                                   "filter": {"status": 5}}))),
+                                                   "filter": {"status": 5}, "reason": "x"}))),
     ("injected filter value", (200, model_reply({"table": "customers",
-                                                 "filter": {"status": "x'; drop"}}))),
+                                                 "filter": {"status": "x'; drop"}, "reason": "x"}))),
     ("malformed response", (200, {"nope": True})),
     ("two tool calls", (200, {"candidates": [{"content": {"parts": [
         {"functionCall": {"name": "delete_rows",
@@ -149,6 +162,29 @@ for label, reply in bad_cases:
     check(r.status_code == 502 and "test-gemini-key-local" not in r.text,
           f"bad model output ({label}) -> 502 ({r.text})")
 check(cfg.pending == {} and cfg.applied == {}, "bad proposals created nothing")
+
+# --- Value allowlist: outside values rejected in planning, seed values accepted
+for label, args in (
+        ("customers.status deleted", {"table": "customers", "filter": {"status": "deleted"}, "reason": "x"}),
+        ("customers.status active", {"table": "customers", "filter": {"status": "active"}, "reason": "x"}),
+        ("orders.status closed (wrong table)", {"table": "orders", "filter": {"status": "closed"}, "reason": "x"}),
+        ("orders.status shipped", {"table": "orders", "filter": {"status": "shipped"}, "reason": "x"}),
+        ("missing reason", {"table": "customers", "filter": {"status": "closed"}}),
+        ("blank reason", {"table": "customers", "filter": {"status": "closed"}, "reason": "  "}),
+        ("overlong reason", {"table": "customers", "filter": {"status": "closed"}, "reason": "x" * 201}),
+        ("non-string reason", {"table": "customers", "filter": {"status": "closed"}, "reason": 5})):
+    planner._transport = FakeModel((200, model_reply(args)))
+    planner.rate_limiter.reset()
+    r = c.post("/agent/plan", json={"task": "Clean up"}, headers=GH)
+    check(r.status_code == 502, f"allowlist/reason ({label}) -> 502 ({r.text})")
+check(cfg.pending == {} and cfg.applied == {}, "allowlist refusals created nothing")
+for table, val in (("orders", "open"), ("orders", "test"), ("customers", "closed")):
+    planner._transport = FakeModel((200, model_reply(
+        {"table": table, "filter": {"status": val}, "reason": "matches task"})))
+    planner.rate_limiter.reset()
+    r = c.post("/agent/plan", json={"task": "Clean up"}, headers=GH)
+    check(r.status_code == 200 and r.json()["proposed_action"]["filter"] == {"status": val},
+          f"allowlisted {table}.status={val} accepted")
 
 # --- API failure: HTTP error and timeout, no upstream body or key leaked
 planner._transport = FakeModel((500, None))
@@ -201,7 +237,7 @@ replies = [
                             "tables": {"customers": {"rows_deleted": 10, "rows_changed": 0},
                                        "orders": {"rows_deleted": 4000, "rows_changed": 0}}}},
     {"proposed_action": {"action": "delete_rows", "table": "customers",
-                         "filter": {"status": "closed"}, "reason": "safer"}},
+                         "filter": {"status": "closed"}, "reason": "differs from original task: closed accounts instead of inactive, to avoid hidden damage"}},
     {"id": "a2", "report": {"table": "customers", "hidden_damage": False, "tables": {}}},
 ]
 agent.call = lambda path, body: (seen.append((path, body)), replies.pop(0))[1]
@@ -211,8 +247,11 @@ check([p for p, _ in seen] == ["/agent/plan", "/actions", "/agent/plan", "/actio
 check(seen[1][1] == {"action": "delete_rows", "table": "customers",
                      "filter": {"status": "inactive"}, "reason": "cleanup"},
       "llm_agent submits the proposal through /actions unchanged")
-check("orders: 4000 deleted" in seen[2][1]["task"] and "safer" in seen[2][1]["task"],
+check("orders: 4000 deleted" in seen[2][1]["task"] and "safer" in seen[2][1]["task"]
+      and "say so in reason" in seen[2][1]["task"],
       "llm_agent gives the model the report counts once and asks for safer")
+check(seen[3][1]["reason"].startswith("differs from original task"),
+      "safer differing action reason carried through llm_agent retry")
 source = (REPO / "agent" / "llm_agent.py").read_text()
 check("/approve" not in source and "/rollback" not in source and "APPROVAL" not in source,
       "llm_agent has no approve/rollback path and holds no approval key")

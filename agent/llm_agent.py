@@ -44,6 +44,7 @@ def plan_and_submit(task):
               "filter": proposed.get("filter"),
               "reason": str(proposed.get("reason") or task)[:200]}
     print(f"model proposed: {json.dumps(action)}")
+    print(f"model reason: {action['reason']}")
     resp = call("/actions", action)  # existing checks + rehearsal on a fork
     print(json.dumps(resp, indent=2))
     return resp
@@ -72,7 +73,9 @@ def main(argv):
                       f"The rehearsal of your previous proposal reported: "
                       f"{report_summary(report)}. That includes damage to tables "
                       f"other than {report.get('table')}. Propose a safer "
-                      f"delete_rows action that avoids the hidden damage.")
+                      f"delete_rows action that avoids the hidden damage. "
+                      f"If the safer action differs from the original task, "
+                      f"say so in reason.")
         resp = plan_and_submit(safer_task)
         if (resp.get("report") or {}).get("hidden_damage"):
             print("safer proposal still shows hidden damage - leaving both "

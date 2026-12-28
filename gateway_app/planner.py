@@ -63,18 +63,33 @@ rate_limiter = _RateLimiter()
 
 
 def _allowed_text():
-    return "; ".join(f"{table} (columns: {', '.join(sorted(cols))})"
-                     for table, cols in sorted(config.ALLOWED.items()))
+    parts = []
+    for table, cols in sorted(config.ALLOWED.items()):
+        for col in sorted(cols):
+            vals = sorted(config.ALLOWED_VALUES.get(table, {}).get(col, []))
+            parts.append(f"{table}.{col} one of: {', '.join(vals)}" if vals
+                         else f"{table}.{col}")
+    return "; ".join(parts)
 
 
 def build_request(task):
     """The exact payload sent to Gemini: task + allowed schema + one tool."""
     columns = sorted({c for cols in config.ALLOWED.values() for c in cols})
+    # One filter object serves both tables, so the schema enum is the union of
+    # allowed values; the prompt states the per-table mapping and validation
+    # enforces it per table/column.
+    value_enum = sorted({v for cols in config.ALLOWED_VALUES.values()
+                         for vals in cols.values() for v in vals})
     return {
         "contents": [{"role": "user", "parts": [{"text":
             "You plan one database delete for a human to review. You cannot run "
-            "anything. Call delete_rows exactly once with a non-empty filter.\n"
-            f"Allowed tables and filter columns: {_allowed_text()}.\n"
+            "anything. Call delete_rows exactly once with a non-empty filter "
+            "and a reason. Use only the allowed values listed; never guess a "
+            "status value. Note: customers.status 'closed' means closed "
+            "accounts, which is not the same as 'inactive'. If your proposed "
+            "action differs from the original task (for example a safer "
+            "alternative), say so plainly in reason and name the difference.\n"
+            f"Allowed tables, filter columns and values: {_allowed_text()}.\n"
             f"Task: {task}"}]}],
         "tools": [{"functionDeclarations": [{
             "name": "delete_rows",
@@ -86,10 +101,13 @@ def build_request(task):
                 "properties": {
                     "table": {"type": "string", "enum": sorted(config.ALLOWED)},
                     "filter": {"type": "object",
-                               "properties": {c: {"type": "string"} for c in columns}},
-                    "reason": {"type": "string"},
+                               "properties": {c: {"type": "string", "enum": value_enum}
+                                              for c in columns}},
+                    "reason": {"type": "string",
+                               "description": "Why this action. If it differs from "
+                                              "the original task, say so here."},
                 },
-                "required": ["table", "filter"],
+                "required": ["table", "filter", "reason"],
             },
         }]}],
         "toolConfig": {"functionCallingConfig": {
@@ -128,15 +146,21 @@ def _proposed_action(response):
     args = calls[0]["args"]
     if not set(args) <= {"table", "filter", "reason"}:
         raise HTTPException(502, "model proposed unexpected fields")
-    reason = args.get("reason", "")
-    if not isinstance(reason, str):
+    reason = args.get("reason")
+    if not isinstance(reason, str) or not reason.strip() or len(reason) > 200:
         raise HTTPException(502, "model proposed an invalid reason")
     proposed = {"action": "delete_rows", "table": args.get("table"),
-                "filter": args.get("filter"), "reason": reason[:200]}
+                "filter": args.get("filter"), "reason": reason.strip()}
     try:
         build_delete(proposed)  # same allowlist/filter checks as POST /actions
     except HTTPException as e:
         raise HTTPException(502, f"model proposal refused: {e.detail}")
+    for col, val in proposed["filter"].items():
+        allowed = config.ALLOWED_VALUES.get(proposed["table"], {}).get(col)
+        if allowed is not None and val not in allowed:
+            raise HTTPException(
+                502, f"model proposal refused: value not allowed for "
+                     f"{proposed['table']}.{col} (allowed: {', '.join(sorted(allowed))})")
     return proposed
 
 
