@@ -33,9 +33,13 @@ class Fake:
     def __init__(self, tables, set_null=False):
         self.n = 0
         self.corrupt_rollback = False
+        self.fail_harden = False
+        self.seen_passwords = []
+        self.hardened = []
         self.set_null = set_null
         self.disks = {"dsk_db0": copy.deepcopy(tables)}
-        self.machines = {"fake-db": {"tables": tables, "disk": "dsk_db0", "running": True}}
+        self.machines = {"fake-db": {"tables": tables, "disk": "dsk_db0", "running": True,
+                                     "password": None, "net_auth": False}}
         self.points = {}
 
     def nid(self, p):
@@ -65,13 +69,40 @@ class Fake:
 
     def vx(self, *a):
         if a[:2] == ("machine", "exec"):
-            mid, rest = a[2], a[4:]
+            mid = a[2]
+            sep = a.index("--")
+            envmap = dict(x.split("=", 1) for x in a[3:sep] if "=" in x)
+            rest = a[sep + 1:]
+            mach = self.machines[mid]
             if rest[0] in ("pg_isready", "sync"):
                 return ""
+            if rest[0] == "bash":   # pg_hba rewrite via sed
+                if "pg_hba.conf" in rest[-1] and "sed" in rest[-1]:
+                    mach["net_auth"] = True
+                    self.hardened.append(mid)
+                    return ""
+                raise AssertionError(f"unhandled bash: {rest}")
             q = rest[-1]
-            tables = self.machines[mid]["tables"]
+            tables = mach["tables"]
             if q.strip() == "checkpoint":
                 return ""
+            if q.strip() == "show data_directory":
+                return "/var/lib/postgresql/19/docker"
+            if "pg_terminate_backend" in q or q.strip() == "select pg_reload_conf()":
+                return ""
+            m_pw = re.search(r"alter user postgres with password '([^']+)'", q)
+            if m_pw:
+                if self.fail_harden:
+                    raise RuntimeError("vx machine exec failed: simulated hardening failure")
+                mach["password"] = m_pw.group(1)
+                self.seen_passwords.append(m_pw.group(1))
+                return ""
+            if "-h" in rest:   # TCP psql: password required once net_auth is on
+                if mach.get("net_auth") and envmap.get("PGPASSWORD") != mach.get("password"):
+                    raise RuntimeError('password authentication failed for user "postgres"')
+                return "1"
+            if q.strip() == "select 1":
+                return "1"
             if "information_schema.tables" in q:
                 return "\n".join(sorted(tables))
             if q.startswith("select count(*) ||"):
@@ -119,7 +150,8 @@ class Fake:
                 rows = tables.get("orders") or tables.get("customers") or []
                 if rows:
                     rows[0]["status"] = "tampered"
-            self.machines[mid] = {"tables": tables, "disk": disk, "running": True}
+            self.machines[mid] = {"tables": tables, "disk": disk, "running": True,
+                                  "password": None, "net_auth": False}
             return json.dumps({"id": mid})
         if a[:2] == ("machine", "get"):
             return json.dumps({"id": a[2], "shape": {"devices": [
@@ -251,6 +283,19 @@ check(rep["hidden_damage"] is True, "cascade: hidden_damage true")
 check(c.post(f"/actions/{x_id}/reject", headers=AH).status_code == 200, "cascade: reject 200")
 cur = fake.machines[gw.DB_ID]["tables"]
 check(len(cur["customers"]) == 15 and len(cur["orders"]) == 4000, "cascade reject left DB unchanged")
+check(len(fake.hardened) >= 1, "rehearsal fork was hardened (password set + network auth required)")
+check(fake.machines["fake-db"]["password"] is None and fake.machines["fake-db"]["net_auth"] is False,
+      "real DB auth unchanged (no password set, network auth still off)")
+check(all(pw and pw not in open("audit.log").read() and pw not in json.dumps(rep)
+          for pw in fake.seen_passwords),
+      "fork passwords never appear in audit log or report")
+fake.fail_harden = True
+r = c.post("/actions", json={"action": "delete_rows", "table": "customers",
+                             "filter": {"status": "closed"}, "reason": "harden-fail"}, headers=GH)
+check(r.status_code == 500, f"hardening failure denies rehearsal ({r.status_code})")
+check(c.get("/actions", headers=AH).json() == [], "hardening failure created no pending request")
+fake.fail_harden = False
+check(len(fake.machines["fake-db"]["tables"]["customers"]) == 15, "hardening failure left real DB unchanged")
 
 # --- Scenario 3: second-table change after rehearsal must refuse the apply
 gw, c = scenario("tamper", seed_demo())

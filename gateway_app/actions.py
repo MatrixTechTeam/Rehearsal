@@ -1,6 +1,7 @@
 """Action building, rehearsal on a fork, capture/fork helpers, and rollback."""
 import json
 import re
+import secrets
 import time
 from collections import Counter
 
@@ -56,6 +57,34 @@ def wait_postgres(machine):
         except Exception:
             time.sleep(2)
     raise RuntimeError(f"postgres did not start on {machine}")
+
+
+def _harden_fork(fork, rid):
+    """Before any action runs on a rehearsal fork: require a fresh random
+    password for network (TCP) connections, end copied sessions, and verify
+    local vx-exec access still works while passwordless TCP does not.
+    The password stays in this process's memory only: never logged/returned."""
+    password = secrets.token_urlsafe(32)
+    terminate = ("select pg_terminate_backend(pid) from pg_stat_activity "
+                 "where pid <> pg_backend_pid() and datname = current_database()")
+    sql(fork, terminate)
+    sql(fork, f"alter user postgres with password '{password}'")
+    pgdata = sql(fork, "show data_directory")
+    vx("machine", "exec", fork, "--", "bash", "-c",
+       rf"sed -i -E 's/^(host[[:space:]].*)\btrust\b/\1 scram-sha-256/' {pgdata}/pg_hba.conf")
+    sql(fork, "select pg_reload_conf()")
+    sql(fork, terminate)
+    sql(fork, "select 1")   # local socket access (the gateway's path) still works
+    try:
+        vx("machine", "exec", fork, "--", "psql", "-h", "127.0.0.1", "-U", "postgres",
+           "-v", "ON_ERROR_STOP=1", "-qXAtc", "select 1")
+    except Exception:
+        pass    # expected: passwordless network connection refused
+    else:
+        raise RuntimeError("fork still accepts passwordless network connections")
+    vx("machine", "exec", fork, "--env", f"PGPASSWORD={password}", "--",
+       "psql", "-h", "127.0.0.1", "-U", "postgres", "-v", "ON_ERROR_STOP=1", "-qXAtc", "select 1")
+    log("fork_hardened", request=rid, fork=fork)
 
 
 def _public_tables(machine):
@@ -158,6 +187,7 @@ def rehearse(rid, table, delete):
         fork = json.loads(vx("machine", "create", copy, "--point", point, "--name", f"fork-{rid}",
                              "--net", f"eth0={net}", "--wait", "--json"))["id"]
         vx("machine", "egress", fork, "eth0", "--none")  # must succeed before anything runs
+        _harden_fork(fork, rid)
         tables = _public_tables(fork)
         states, snapshot = _all_table_state(fork, tables)
         sql(fork, delete)
