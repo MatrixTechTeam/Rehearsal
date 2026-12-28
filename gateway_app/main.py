@@ -35,11 +35,32 @@ def agent_plan(body: dict = Body(...), x_agent_key: str = Header(None)):
             "status": "proposed only, not submitted"}
 
 
+def _expired(req, at=None):
+    return (config.now() if at is None else at) - req["created_at"] > config.APPROVAL_TTL_SECONDS
+
+
+def _expire(rid):
+    """Remove a pending request whose TTL has passed and log it once.
+    Expired requests vanish from listings; approving or rejecting one
+    afterwards is refused (410 at the moment of expiry, 404 once gone)."""
+    if config.pending.pop(rid, None) is not None:
+        log("expired", request=rid, ttl_seconds=config.APPROVAL_TTL_SECONDS)
+
+
+def _prune_expired():
+    for rid, req in list(config.pending.items()):
+        if _expired(req):
+            _expire(rid)
+
+
 @app.get("/actions")
 def list_actions(x_approval_key: str = Header(None)):
     check_key(x_approval_key)
-    return [{"id": rid, "sql": q["sql"], "reason": q["reason"], "report": q["report"]}
-            for rid, q in list(config.pending.items())]
+    with config.lock:
+        _prune_expired()
+        return [{"id": rid, "sql": q["sql"], "reason": q["reason"], "report": q["report"],
+                 "expires_at": q["created_at"] + config.APPROVAL_TTL_SECONDS}
+                for rid, q in list(config.pending.items())]
 
 
 @app.post("/actions")
@@ -58,7 +79,8 @@ def create_action(body: dict = Body(...), x_agent_key: str = Header(None)):
                   "hidden_damage": any(t != table and (d["rows_deleted"] or d["rows_changed"])
                                        for t, d in damage.items())}
         config.pending[rid] = {"table": table, "sql": delete, "state": states, "tables": list(damage),
-                               "report": report, "reason": str(body.get("reason", ""))[:200]}
+                               "report": report, "reason": str(body.get("reason", ""))[:200],
+                               "created_at": config.now()}
         log("rehearsed", request=rid, sql=delete, report=report)
     return {"id": rid, "sql": delete, "report": report, "status": "waiting for approval"}
 
@@ -67,6 +89,10 @@ def create_action(body: dict = Body(...), x_agent_key: str = Header(None)):
 def approve(rid: str, x_approval_key: str = Header(None)):
     check_key(x_approval_key)
     with config.lock:
+        req = config.pending.get(rid)
+        if req is not None and _expired(req):
+            _expire(rid)
+            raise HTTPException(410, "approval expired, rehearse again")
         req = config.pending.pop(rid, None)  # an approval can be used only once
         if not req:
             raise HTTPException(404, "no such pending request")
@@ -94,6 +120,10 @@ def approve(rid: str, x_approval_key: str = Header(None)):
 def reject(rid: str, x_approval_key: str = Header(None)):
     check_key(x_approval_key)
     with config.lock:
+        req = config.pending.get(rid)
+        if req is not None and _expired(req):
+            _expire(rid)
+            raise HTTPException(410, "approval expired, rehearse again")
         if not config.pending.pop(rid, None):
             raise HTTPException(404, "no such pending request")
         log("rejected", request=rid)

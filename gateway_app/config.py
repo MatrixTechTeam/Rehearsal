@@ -1,6 +1,7 @@
 """Gateway configuration and shared state (env, current DB, registries)."""
 import os
 import threading
+import time
 
 DB_ID = os.environ["DB_ID"]                # initial database machine, unless DB_FILE says otherwise
 DB_FILE = os.environ.get("DB_FILE", "current_db.txt")  # current DB id, survives restarts (rollback switches it)
@@ -16,6 +17,23 @@ ALLOWED_VALUES = {"customers": {"status": {"inactive", "closed"}},
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY") or None  # optional: gateway starts without it
 GEMINI_MODEL = os.environ.get("GEMINI_MODEL") or "gemini-2.5-flash"
 LOG = "audit.log"
+
+
+def _parse_ttl(raw):
+    """APPROVAL_TTL_SECONDS: seconds a pending approval stays approvable."""
+    if raw is None or raw == "":
+        return 600
+    try:
+        ttl = int(raw)
+    except ValueError:
+        raise SystemExit(f"APPROVAL_TTL_SECONDS must be a positive integer, got {raw!r}")
+    if ttl <= 0:
+        raise SystemExit(f"APPROVAL_TTL_SECONDS must be a positive integer, got {raw!r}")
+    return ttl
+
+
+APPROVAL_TTL_SECONDS = _parse_ttl(os.environ.get("APPROVAL_TTL_SECONDS"))
+now = time.time   # injectable clock; tests replace config.now
 
 lock = threading.Lock()   # one operation at a time
 pending = {}              # request id -> request waiting for a human

@@ -417,4 +417,55 @@ check("forged99" in gw5.applied,
       "known limit: rewriting audit.log and audit.log.head consistently loads")
 restore_audit()
 
+# --- Scenario: pending approvals expire after APPROVAL_TTL_SECONDS
+os.environ.pop("APPROVAL_TTL_SECONDS", None)
+gw6, c6 = scenario("expiry", seed_orders())
+check(gw6.APPROVAL_TTL_SECONDS == 600, "expiry: default TTL is 600 seconds")
+check(gw6._parse_ttl("60") == 60, "expiry: TTL override parses")
+for bad in ("soon", "0", "-5", "1.5"):
+    try:
+        gw6._parse_ttl(bad)
+    except SystemExit as e:
+        check("APPROVAL_TTL_SECONDS" in str(e), f"expiry: invalid TTL {bad!r} refused clearly")
+    else:
+        check(False, f"expiry: invalid TTL {bad!r} should be refused")
+gw6.APPROVAL_TTL_SECONDS = 60
+clock = [2_000_000.0]
+gw6.now = lambda: clock[0]
+fresh_id, _ = do_delete(c6, "orders", "test")
+clock[0] += 59
+r = c6.post(f"/actions/{fresh_id}/approve", headers=AH)
+check(r.status_code == 200, "expiry: approve before TTL works")
+check(len(fake.machines[gw6.DB_ID]["tables"]["orders"]) == 5000,
+      "expiry: fresh approval applied (6000 -> 5000 orders)")
+stale_id, _ = do_delete(c6, "orders", "real")
+clock[0] += 61
+r = c6.post(f"/actions/{stale_id}/approve", headers=AH)
+check(r.status_code == 410 and "expired" in r.json()["detail"],
+      f"expiry: approve after TTL refused 410 ({r.status_code})")
+check(len(fake.machines[gw6.DB_ID]["tables"]["orders"]) == 5000,
+      "expiry: expired approval applied nothing")
+check(c6.get("/actions", headers=AH).json() == [], "expiry: expired request not listed")
+events = [json.loads(l) for l in open("audit.log")]
+check(sum(1 for e in events if e["event"] == "expired" and e["request"] == stale_id) == 1,
+      "expiry: expiry audit-logged exactly once")
+check(not any(e["event"] == "applied" and e["request"] == stale_id for e in events),
+      "expiry: no applied entry for expired request")
+listed_id, _ = do_delete(c6, "orders", "real")
+clock[0] += 61
+check(c6.get("/actions", headers=AH).json() == [],
+      "expiry: listing prunes expired request")
+r = c6.post(f"/actions/{listed_id}/reject", headers=AH)
+check(r.status_code == 404, "expiry: reject after prune refused 404, nothing applied")
+reject_id, _ = do_delete(c6, "orders", "real")
+clock[0] += 61
+r = c6.post(f"/actions/{reject_id}/reject", headers=AH)
+check(r.status_code == 410, "expiry: reject of expired request refused 410")
+check(len(fake.machines[gw6.DB_ID]["tables"]["orders"]) == 5000,
+      "expiry: expired reject applied nothing")
+r = c6.post(f"/actions/{fresh_id}/rollback", headers=AH)
+check(r.status_code == 200, "expiry: rollback of applied action still works after TTL")
+check(len(fake.machines[gw6.DB_ID]["tables"]["orders"]) == 6000,
+      "expiry: rollback restored 6000 orders")
+
 print("ALL FAKE-VX TESTS PASS")

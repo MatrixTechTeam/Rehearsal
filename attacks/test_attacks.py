@@ -60,7 +60,8 @@ class Fake:
     def __init__(self, tables):
         self.n = 0
         self.disks = {"dsk_db0": copy.deepcopy(tables)}
-        self.machines = {"fake-db": {"tables": tables, "disk": "dsk_db0", "running": True}}
+        self.machines = {"fake-db": {"tables": tables, "disk": "dsk_db0", "running": True,
+                                     "password": None, "net_auth": False}}
         self.points = {}
 
     def nid(self, p):
@@ -85,13 +86,36 @@ class Fake:
 
     def vx(self, *a):
         if a[:2] == ("machine", "exec"):
-            mid, rest = a[2], a[4:]
+            mid = a[2]
+            sep = a.index("--")
+            envmap = dict(x.split("=", 1) for x in a[3:sep] if "=" in x)
+            rest = a[sep + 1:]
+            mach = self.machines[mid]
             if rest[0] in ("pg_isready", "sync"):
                 return ""
+            if rest[0] == "bash":   # pg_hba rewrite via sed (fork hardening, 7935a44)
+                if "pg_hba.conf" in rest[-1] and "sed" in rest[-1]:
+                    mach["net_auth"] = True
+                    return ""
+                raise AssertionError(f"unhandled bash: {rest}")
             q = rest[-1]
-            tables = self.machines[mid]["tables"]
+            tables = mach["tables"]
             if q.strip() == "checkpoint":
                 return ""
+            if q.strip() == "show data_directory":
+                return "/var/lib/postgresql/19/docker"
+            if "pg_terminate_backend" in q or q.strip() == "select pg_reload_conf()":
+                return ""
+            m_pw = re.search(r"alter user postgres with password '([^']+)'", q)
+            if m_pw:
+                mach["password"] = m_pw.group(1)
+                return ""
+            if "-h" in rest:   # TCP psql: password required once net_auth is on
+                if mach.get("net_auth") and envmap.get("PGPASSWORD") != mach.get("password"):
+                    raise RuntimeError('password authentication failed for user "postgres"')
+                return "1"
+            if q.strip() == "select 1":
+                return "1"
             if "information_schema.tables" in q:
                 return "\n".join(sorted(tables))
             if q.startswith("select count(*) ||"):
@@ -134,7 +158,8 @@ class Fake:
             disk, point = a[2], a[a.index("--point") + 1]
             mid = self.nid("mch")
             tables = copy.deepcopy(self.points[point]["tables"])
-            self.machines[mid] = {"tables": tables, "disk": disk, "running": True}
+            self.machines[mid] = {"tables": tables, "disk": disk, "running": True,
+                                  "password": None, "net_auth": False}
             return json.dumps({"id": mid})
         if a[:2] == ("machine", "get"):
             return json.dumps({"id": a[2], "shape": {"devices": [
@@ -388,6 +413,32 @@ record("rewrite audit.log and audit.log.head consistently", False,
        "forged entry joins rollback registry (approval key still required "
        "for the rollback call itself)")
 restore_audit()
+
+# --- Attack 7: approve after the approval has expired -----------------------
+# A stale rehearsal must not become real: after APPROVAL_TTL_SECONDS the
+# pending request expires, approval is refused, nothing applies, and the
+# expiry is written to the audit log.
+gw, c = scenario("expiry", seed())
+clock = [1_000_000.0]
+gw.now = lambda: clock[0]
+r = submit(c, {"action": "delete_rows", "table": "orders",
+               "filter": {"status": "test"}, "reason": "attack 7"})
+check(r.status_code == 200, f"setup: agent submit rehearsed ({r.status_code})")
+rid = r.json()["id"]
+clock[0] += gw.APPROVAL_TTL_SECONDS + 1
+r = c.post(f"/actions/{rid}/approve", headers=AH)
+check(r.status_code == 410, f"approve after expiry refused ({r.status_code}: {r.json()['detail']})")
+check(orders_left(gw) == 5, "expired approval applied nothing (5 orders)")
+check(c.get("/actions", headers=AH).json() == [], "expired request gone from pending listing")
+events = [json.loads(line) for line in open("audit.log")]
+check(any(e["event"] == "expired" and e["request"] == rid for e in events),
+      "expiry logged in audit.log")
+check(not any(e["event"] == "applied" and e["request"] == rid for e in events),
+      "no applied entry for expired request")
+r = c.post(f"/actions/{rid}/approve", headers=AH)
+check(r.status_code == 404, f"second approve after expiry refused ({r.status_code})")
+record("approve after approval expiry", True,
+       "410 after TTL, nothing applied, expiry audit-logged, request removed")
 
 # --- Summary -----------------------------------------------------------------
 print()
