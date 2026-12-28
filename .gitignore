@@ -1,5 +1,6 @@
 .env
 audit.log
+audit.log.head
 current_db.txt
 .hstack/ui/.chrome/
 .venv-test/

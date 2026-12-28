@@ -285,4 +285,91 @@ check(rep["hidden_damage"] is True, "SET NULL: hidden_damage true")
 
 gw4, _ = load("setnull2")
 check(gw4.DB_ID == gw.DB_ID, "final restart keeps DB_ID")
+# --- Scenario 5: audit.log verification at startup -------------------------
+# The chain and the separate head file (audit.log.head) are verified before
+# the rollback registry is trusted. Tampering with audit.log alone must
+# refuse startup; rewriting both files consistently is the known limit.
+gw, c = scenario("audit-verify", seed_demo())
+av_id, _ = do_delete(c, "orders", "open")
+check(c.post(f"/actions/{av_id}/approve", headers=AH).status_code == 200,
+      "audit-verify setup: applied")
+orig_log = open("audit.log").read()
+orig_head = open("audit.log.head").read()
+av_entries = [json.loads(l) for l in orig_log.splitlines()]
+check(orig_head.strip() == av_entries[-1]["hash"],
+      "append updates head file to latest audit hash")
+
+def restore_audit():
+    open("audit.log", "w").write(orig_log)
+    open("audit.log.head", "w").write(orig_head)
+
+def expect_refused(name, needle):
+    try:
+        load(name)
+    except SystemExit as e:
+        check("refusing to start: audit log verification failed" in str(e)
+              and needle in str(e), f"{name}: startup refused ({e})")
+    else:
+        check(False, f"{name}: startup should have been refused")
+
+gw5, _ = load("audit-verify-restart")
+check(list(gw5.applied) == [av_id], "valid log and head: restart loads registry")
+
+os.remove("audit.log.head")   # existing valid log, written before head file
+gw5, _ = load("audit-verify-legacy")
+check(list(gw5.applied) == [av_id], "existing valid log without head file still loads")
+check(open("audit.log.head").read().strip() == av_entries[-1]["hash"],
+      "legacy log: head file backfilled after verification")
+
+tampered = [dict(e) for e in av_entries]
+tampered[0]["sql"] = "delete from orders where status = 'closed'"
+open("audit.log", "w").write("\n".join(json.dumps(e) for e in tampered) + "\n")
+expect_refused("audit-edited", "hash does not match")
+restore_audit()
+
+forged = dict(av_entries[-1], request="forged99", prev="0" * 64, hash="0" * 64)
+open("audit.log", "a").write(json.dumps(forged) + "\n")
+expect_refused("audit-forged-bogus", "does not chain")
+restore_audit()
+
+# A correctly chained forged entry still fails: the head file lags it.
+forged = dict(av_entries[-1], request="forged99", prev=av_entries[-1]["hash"])
+forged.pop("hash")
+forged["hash"] = hashlib.sha256(json.dumps(forged, sort_keys=True).encode()).hexdigest()
+open("audit.log", "a").write(json.dumps(forged) + "\n")
+expect_refused("audit-forged-chained", "does not match the head file")
+restore_audit()
+
+kept = [l for l in orig_log.splitlines() if json.loads(l)["event"] != "rehearsed"]
+open("audit.log", "w").write("\n".join(kept) + "\n")
+expect_refused("audit-removed-middle", "does not chain")
+restore_audit()
+
+open("audit.log", "w").write("\n".join(orig_log.splitlines()[:-1]) + "\n")
+expect_refused("audit-deleted-tail", "does not match the head file")
+restore_audit()
+
+os.remove("audit.log")
+expect_refused("audit-log-missing", "missing or empty")
+restore_audit()
+
+open("audit.log.head", "w").write("not-a-hash\n")
+expect_refused("audit-head-malformed", "malformed")
+restore_audit()
+
+open("audit.log", "a").write("not json\n")
+expect_refused("audit-log-malformed", "not valid JSON")
+restore_audit()
+
+# Known limit: rewriting both files consistently gets through.
+forged = dict(av_entries[-1], request="forged99", prev=av_entries[-1]["hash"])
+forged.pop("hash")
+forged["hash"] = hashlib.sha256(json.dumps(forged, sort_keys=True).encode()).hexdigest()
+open("audit.log", "a").write(json.dumps(forged) + "\n")
+open("audit.log.head", "w").write(forged["hash"] + "\n")
+gw5, _ = load("audit-both-rewritten")
+check("forged99" in gw5.applied,
+      "known limit: rewriting audit.log and audit.log.head consistently loads")
+restore_audit()
+
 print("ALL FAKE-VX TESTS PASS")
