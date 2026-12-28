@@ -8,7 +8,7 @@ from pathlib import Path
 from fastapi import Body, FastAPI, Header, HTTPException
 from fastapi.staticfiles import StaticFiles
 
-from . import config
+from . import config, planner
 from .actions import build_delete, capture, do_rollback, rehearse
 from .audit import load_applied, log
 from .vxclient import fingerprint_sql, sql
@@ -20,6 +20,19 @@ load_applied()
 def check_key(key, expected=config.APPROVAL_KEY):
     if not secrets.compare_digest((key or "").encode(), expected.encode()):
         raise HTTPException(401, "wrong key")
+
+
+@app.post("/agent/plan")
+def agent_plan(body: dict = Body(...), x_agent_key: str = Header(None)):
+    """Ask the model for a proposed action. Agent key only; runs nothing."""
+    check_key(x_agent_key, config.AGENT_KEY)
+    if set(body) != {"task"} or not isinstance(body["task"], str) \
+            or not body["task"].strip():
+        raise HTTPException(400, 'body must be {"task": "..."}')
+    if len(body["task"]) > planner.MAX_TASK_CHARS:
+        raise HTTPException(413, f"task is too long (max {planner.MAX_TASK_CHARS} characters)")
+    return {"proposed_action": planner.plan(body["task"].strip()),
+            "status": "proposed only, not submitted"}
 
 
 @app.get("/actions")
