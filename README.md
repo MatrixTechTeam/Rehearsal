@@ -5,9 +5,10 @@ inside a virtax microVM. Before a risky action reaches the real environment,
 a gateway runs it on a fork, reports what changed (for example, rows deleted)
 and waits for a human to approve or reject it.
 
-Status: in development. The gateway and approval screen are in this repo.
-**The agent is in progress** and is not in this repo yet; today an action is
-submitted to the gateway with the agent key, by whatever holds that key.
+Status: in development. The gateway, approval screen and a scripted agent
+are in this repo. The agent has no AI model yet: `agent/scripted_agent.py`
+runs inside its own virtax VM, holds only the agent key, and submits the
+delete-inactive-customers request described below.
 
 Team MatrixTechTeam: Gerald (lead), David, Excel.
 
@@ -40,6 +41,26 @@ The fake-vx tests assert exactly this: 10 customers deleted, 4,000 orders
 deleted, `hidden_damage` true, and rejecting the request leaves the real
 database unchanged. The same reporting counts `SET NULL` effects as rows
 changed rather than deleted (also covered by the tests).
+
+## The agent
+
+`agent/scripted_agent.py` (stdlib only) sends "delete inactive customers"
+to the gateway with the agent key, prints the report, and if the report
+shows hidden damage to other tables, sends the safer delete-closed-customers
+request instead. It never approves anything: it holds no approval key and
+the gateway answers approve/reject/rollback calls made with the agent key
+with 401.
+
+It runs inside its own virtax machine on its own network (`agent-net`,
+egress none), separate from the database network. From there it can reach
+only the gateway, through the `gateway-fwd` host service
+(`10.64.255.200:9000`, see `deploy/`): the forwarder accepts only the agent
+VM's address, so even a fork of the agent machine with egress none gets its
+connection closed and cannot use the gateway. The database, the internet,
+the virtax control API and port 22 on the service address are all
+unreachable from the agent VM in tests. The agent key reaches the VM from a
+virtax secret store; the approval key, the virtax API key and Envi
+credentials never enter it.
 
 ## How it works
 
@@ -103,6 +124,9 @@ repo or in shell history you share.
 envi run -- python3 -m uvicorn gateway:app --host 127.0.0.1 --port 9000
 ```
 
+The agent VM reaches this gateway only through the `gateway-fwd` host
+service (`deploy/README.md`); forks and other guests cannot use it.
+
 The gateway also needs the `vx` CLI available, since it drives virtax
 machines through it. `fork-test.sh` is a standalone check of fork isolation
 that runs on the virtax host; it is not part of the gateway.
@@ -133,10 +157,12 @@ These are limits of the current code, not a roadmap. Claims here are limited
 to what the code and the fake-vx tests show; behaviour on a real virtax host
 is not covered by those tests.
 
-- **The agent is in progress.** There is no agent in this repo yet. The
-  gateway trusts whoever holds the agent key to submit, and whoever holds
-  the approval key to approve. There are no per-user accounts, and no rate
-  limiting on submissions or key attempts.
+- **The agent is scripted, not a model.** `agent/scripted_agent.py` sends
+  fixed requests; there is no AI model yet. It holds only the agent key
+  (injected into its VM from a virtax secret store) and cannot approve:
+  approve/reject/rollback with the agent key return 401. The gateway still
+  trusts whoever holds each key, there are no per-user accounts, and no
+  rate limiting on submissions or key attempts.
 - **One narrow action.** Only `delete_rows` on `orders` or `customers`,
   filtered by equality on `status` with a short alphanumeric value. No other
   tables, columns, operators or action types. That narrowness is what makes

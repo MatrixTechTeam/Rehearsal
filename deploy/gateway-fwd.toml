@@ -1,0 +1,35 @@
+# Append to cluster.toml on the virtax host. No secrets in this block.
+# The forwarder accepts TCP only from peer 10.64.0.6 (the agent VM's net
+# address on agent-net; update if the agent VM is recreated with a new
+# address) and pipes it to the gateway on the host's loopback port 9000.
+[[cluster.host_services]]
+name = "gateway-fwd"
+at = "10.64.255.200"
+image = "docker.io/library/python:3.12"
+command = ["/usr/local/bin/python3", "-c", '''
+import socket, sys, threading
+ip = [a.split("=",1)[1] for a in sys.argv if a.startswith("--listen=")][0]
+srv = socket.socket(); srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+srv.bind((ip, 9000)); srv.listen(50)
+def pipe(a, b):
+    try:
+        while True:
+            d = a.recv(65536)
+            if not d: break
+            b.sendall(d)
+    except OSError:
+        pass
+    finally:
+        try: b.shutdown(socket.SHUT_WR)
+        except OSError: pass
+while True:
+    c, peer = srv.accept()
+    def handle(c=c, peer=peer):
+        if peer[0] != "10.64.0.6":
+            c.close(); return
+        try: u = socket.create_connection(("127.0.0.1", 9000), timeout=10)
+        except OSError: c.close(); return
+        threading.Thread(target=pipe, args=(c, u), daemon=True).start()
+        pipe(u, c); u.close()
+    threading.Thread(target=handle, daemon=True).start()
+''']

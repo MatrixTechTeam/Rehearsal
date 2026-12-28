@@ -2,14 +2,14 @@
 
 Total running time: about 2 minutes 45 seconds. Spoken lines are in quotes.
 Everything shown is current gateway behaviour on the demo data
-(`demo/seed.sql`: 15 customers, 4,000 orders). The agent is in progress, so
-the submission is shown with the agent key; do not claim the agent did it
-until the agent exists.
+(`demo/seed.sql`: 15 customers, 4,000 orders). The agent exists and works:
+a scripted agent inside its own VM (no AI model yet) submits the request
+with the agent key. Do not claim a model did it.
 
 Before recording: gateway running with the approval screen built, demo data
 loaded, approval key ready to paste (never show the key value on screen),
-and a terminal ready for the submission commands. Use placeholders for keys
-in anything visible.
+and the scripted agent ready to run inside its VM (agent key already in
+the VM from the secret store; never show key values).
 
 ## 0:00-0:25 The problem
 
@@ -22,19 +22,21 @@ full effect before anything real is touched."
 
 ## 0:25-0:55 The risky request
 
-Show: submit the delete with the agent key, for example:
+Show: the scripted agent running inside its own VM (separate network,
+egress none, agent key only), for example via `vx machine exec` from the host:
 
 ```bash
-curl -X POST localhost:9000/actions \
-  -H "X-Agent-Key: <agent-key>" -H "Content-Type: application/json" \
-  -d '{"action":"delete_rows","table":"customers",
-       "filter":{"status":"inactive"},"reason":"clean up inactive customers"}'
+python3 /root/scripted_agent.py
 ```
 
-Say: "Here is the request: delete customers where status is inactive. The
-gateway does not run this on the real database. It forks the database
-machine, runs the delete on the fork with no network egress, and compares
-every table before and after."
+It prints the rehearsal report for the delete-inactive-customers request.
+
+Say: "Here is the request from inside the agent's own machine: delete
+customers where status is inactive. The gateway does not run this on the
+real database. It forks the database machine, runs the delete on the fork
+with no network egress, and compares every table before and after. Even a
+fork of the agent machine cannot use the gateway: the forwarder that links
+the agent to the gateway accepts only the agent machine's address."
 
 ## 0:55-1:35 Hidden damage
 
@@ -73,7 +75,9 @@ rolled back to the restore point taken at approval time."
 
 Show: the attack summary from `attacks/README.md` or the test output.
 
-Say: "Rehearsal is in development, and the agent is in progress. Our attack
-tests show the approval boundary stops the agent key, approval reuse, empty
-and injected filters, and disallowed tables. They also show one honest
-limit: audit log tampering is not detected yet. That is next."
+Say: "Rehearsal is in development. The agent is scripted for now, with no AI
+model yet, and it cannot approve anything itself. Our attack tests show
+the approval boundary stops the agent key, approval reuse, empty and
+injected filters, and disallowed tables, and that editing the audit log is
+detected at startup. They also show one honest limit: rewriting the audit
+log and its head file together consistently gets through."
