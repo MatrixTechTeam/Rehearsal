@@ -12,6 +12,15 @@ from .audit import log
 from .vxclient import fingerprint_sql, sql, vx
 
 
+def _log_best_effort(event, **data):
+    """Log an internal failure without masking the real outcome. The
+    audit log may itself be the thing that is broken."""
+    try:
+        log(event, **data)
+    except Exception:
+        pass
+
+
 def build_delete(body):
     """Check the request strictly and turn it into SQL. Anything unexpected is refused."""
     table, flt = body.get("table"), body.get("filter")
@@ -163,18 +172,27 @@ def do_rollback(rid, info):
             try:
                 vx(*cmd)
             except Exception as e:
-                log("cleanup_failed", request=rid, error=str(e))
+                _log_best_effort("cleanup_failed", request=rid, error=str(e))
         raise
     stopped = True
     try:
         vx("machine", "stop", old, "--force", "--wait")  # stopped, not deleted
     except Exception as e:
         stopped = False
-        log("rollback_old_stop_failed", request=rid, old_db=old, new_db=candidate, error=str(e))
-    log("rolled_back", request=rid, old_db=old, new_db=candidate,
-        restore_point=info["restore_point"], rows=info["rows_before"])
-    return {"status": "rolled back", "new_db": candidate, "old_db": old,
-            "old_db_stopped": stopped, "rows": info["rows_before"]}
+        _log_best_effort("rollback_old_stop_failed", request=rid, old_db=old,
+                         new_db=candidate, error=str(e))
+    result = {"status": "rolled back", "new_db": candidate, "old_db": old,
+              "old_db_stopped": stopped, "rows": info["rows_before"]}
+    try:
+        log("rolled_back", request=rid, old_db=old, new_db=candidate,
+            restore_point=info["restore_point"], rows=info["rows_before"])
+    except Exception:
+        # The switch already happened; say so plainly instead of
+        # reporting a failed rollback that in fact succeeded.
+        result["audit_logged"] = False
+        result["message"] = ("rolled back, but the audit log write failed; "
+                             "inspect audit.log and audit.log.head")
+    return result
 
 
 def rehearse(rid, table, delete):
@@ -208,4 +226,4 @@ def rehearse(rid, table, delete):
             try:
                 vx(*cmd)
             except Exception as e:
-                log("cleanup_failed", request=rid, error=str(e))
+                _log_best_effort("cleanup_failed", request=rid, error=str(e))

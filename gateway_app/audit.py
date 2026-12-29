@@ -11,6 +11,12 @@ An existing valid log written before the head file existed still loads:
 after the chain verifies, the head file is backfilled from its last
 entry. A missing or empty log with no head file is a fresh start.
 
+Every append first verifies the existing chain and head. If that
+fails, nothing is written and the head is left unchanged, so a forged
+entry appended to audit.log alone cannot be laundered into the chain
+by the next ordinary gateway event. Verification is O(n) per append;
+acceptable for this log's size, and the price of failing closed.
+
 Append order is log first (flushed and fsynced), then the head file
 (atomically replaced). If the process dies between the two, the head
 lags the log and the next startup refuses to start. That is deliberate:
@@ -36,10 +42,14 @@ def _head_path():
     return config.LOG + ".head"
 
 
+class AuditError(RuntimeError):
+    """The audit log cannot be trusted; the request must be denied."""
+
+
 def _fail(reason):
-    raise SystemExit(
-        f"refusing to start: audit log verification failed: {reason}. "
-        f"Inspect {config.LOG} and {_head_path()} before restarting; "
+    raise AuditError(
+        f"audit log verification failed: {reason}. "
+        f"Inspect {config.LOG} and {_head_path()}; "
         "the gateway will not trust or repair a tampered audit log.")
 
 
@@ -103,8 +113,9 @@ def _read_entries():
 def verify():
     """Verify audit.log against its chain and head file. Returns entries.
 
-    Raises SystemExit with a clear message on any tampering. Called at
-    startup, before the rollback registry is rebuilt or anything is served.
+    Raises AuditError with a clear message on any tampering. Called at
+    startup, before the rollback registry is rebuilt or anything is
+    served, and before every append.
     """
     entries = _read_entries()
     latest = entries[-1]["hash"] if entries else GENESIS
@@ -130,12 +141,14 @@ def verify():
 
 
 def log(event, **data):
-    prev = GENESIS
-    if os.path.exists(config.LOG):
-        with open(config.LOG) as f:
-            lines = f.read().splitlines()
-        if lines:
-            prev = json.loads(lines[-1])["hash"]
+    """Verify the existing chain and head, then append one entry.
+
+    On verification failure AuditError is raised, nothing is written
+    and the head file is left byte-identical: a forged entry can never
+    be chained over and laundered by an ordinary event.
+    """
+    entries = verify()
+    prev = entries[-1]["hash"] if entries else GENESIS
     entry = {"time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "event": event, "prev": prev, **data}
     entry["hash"] = _entry_hash(entry)
     with open(config.LOG, "a") as f:
@@ -149,7 +162,10 @@ def load_applied():
     """Verify the audit log, then rebuild the rollback registry from it,
     so a restart keeps rollbacks possible. Refuses to start (SystemExit)
     if verification fails, before anything in the log is trusted."""
-    entries = verify()
+    try:
+        entries = verify()
+    except AuditError as e:
+        raise SystemExit(f"refusing to start: {e}")
     applied = config.applied
     for e in entries:
         if e.get("event") == "applied" and e.get("request") and e.get("restore_point") and e.get("restore_disk"):

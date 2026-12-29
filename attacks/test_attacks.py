@@ -463,6 +463,75 @@ record("read history from a tampered audit log", True,
        "500 verification failure, no unverified events served")
 
 
+# --- Attack 9: launder a forged entry through a normal gateway event -------
+# Append a correctly chained forged "applied" entry to audit.log alone
+# (head untouched), then trigger an ordinary event. The gateway must
+# verify before appending: deny the event, write nothing, keep the head
+# byte-identical, and never let the forged entry into history or the
+# rollback registry. Before this fix, the ordinary event chained over
+# the forgery, updated the head, and verification then passed.
+gw, c = scenario("audit-launder", seed())
+r = submit(c, {"action": "delete_rows", "table": "orders",
+               "filter": {"status": "test"}, "reason": "attack 9 setup"})
+check(r.status_code == 200, f"setup: agent submit rehearsed ({r.status_code})")
+rid = r.json()["id"]
+check(c.post(f"/actions/{rid}/approve", headers=AH).status_code == 200,
+      "setup: applied")
+check(orders_left(gw) == 3, "setup: 5 -> 3 orders")
+r = submit(c, {"action": "delete_rows", "table": "orders",
+               "filter": {"status": "real"}, "reason": "attack 9 pending"})
+pending_id = r.json()["id"]
+
+orig9_log = open("audit.log").read()
+orig9_head = open("audit.log.head").read()
+entries9 = [json.loads(line) for line in orig9_log.splitlines()]
+real_applied9 = next(e for e in entries9 if e["event"] == "applied")
+forged9 = dict(real_applied9, request="forged-launder",
+               prev=entries9[-1]["hash"])
+forged9.pop("hash")
+forged9["hash"] = hashlib.sha256(
+    json.dumps(forged9, sort_keys=True).encode()).hexdigest()
+with open("audit.log", "a") as f:
+    f.write(json.dumps(forged9) + "\n")
+tampered9_log = open("audit.log").read()
+
+# Ordinary event 1: reject the pending request.
+r = c.post(f"/actions/{pending_id}/reject", headers=AH)
+check(r.status_code == 500 and "audit log cannot be trusted" in r.json()["detail"],
+      f"laundering reject denied ({r.status_code})")
+check(pending_id in gw.pending, "denied reject left request pending")
+# Ordinary event 2: approve it. Nothing may apply on an untrusted log.
+r = c.post(f"/actions/{pending_id}/approve", headers=AH)
+check(r.status_code == 500 and "audit log cannot be trusted" in r.json()["detail"],
+      f"laundering approve denied ({r.status_code})")
+check(orders_left(gw) == 3, "denied approve applied nothing (still 3 orders)")
+# Ordinary event 3: submit a new action. Denied before any fork.
+r = submit(c, {"action": "delete_rows", "table": "orders",
+               "filter": {"status": "real"}, "reason": "attack 9 submit"})
+check(r.status_code == 500 and "audit log cannot be trusted" in r.json()["detail"],
+      f"laundering submit denied ({r.status_code})")
+check(open("audit.log").read() == tampered9_log,
+      "denied events wrote nothing to audit.log")
+check(open("audit.log.head").read() == orig9_head,
+      "head file byte-identical after denied events")
+check("forged-launder" not in gw.applied,
+      "forged entry never joined the rollback registry")
+r = c.get("/history", headers=AH)
+check(r.status_code == 500 and "forged-launder" not in r.text,
+      "forged entry never served in history")
+try:
+    load("audit-launder-restart")
+    check(False, "restart on forged log should be refused")
+except SystemExit as e:
+    check("does not match the head file" in str(e),
+          f"restart still refuses forged log ({e})")
+record("launder a forged audit entry through a normal event", True,
+       "reject/approve/submit all denied 500, nothing applied or written, "
+       "head unchanged, forged entry in neither history nor rollback registry")
+open("audit.log", "w").write(orig9_log)
+open("audit.log.head", "w").write(orig9_head)
+
+
 # --- Summary -----------------------------------------------------------------
 print()
 print("ATTACK SUMMARY")

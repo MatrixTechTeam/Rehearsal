@@ -571,4 +571,145 @@ check(c7.get("/history", headers=AH).status_code == 200,
       "history: restored log serves again")
 
 
+# --- Scenario: fixes (audit laundering, pending cap, ids, applied-but-unlogged)
+def seed_small():
+    customers = ([{"id": i, "status": "inactive"} for i in range(1, 11)] +
+                 [{"id": i, "status": "closed"} for i in range(11, 16)])
+    orders = ([{"id": i, "status": "test", "customer_id": 11} for i in range(1, 3)] +
+              [{"id": i, "status": "real", "customer_id": 11} for i in range(3, 6)])
+    return {"customers": customers, "orders": orders}
+
+gw8, c8 = scenario("fixes", seed_small())
+check(gw8.MAX_PENDING == 20, "fixes: default MAX_PENDING is 20")
+check(gw8._parse_max_pending("3") == 3, "fixes: MAX_PENDING override parses")
+for bad in ("soon", "0", "-5", "1.5"):
+    try:
+        gw8._parse_max_pending(bad)
+    except SystemExit as e:
+        check("MAX_PENDING" in str(e), f"fixes: invalid MAX_PENDING {bad!r} refused clearly")
+    else:
+        check(False, f"fixes: invalid MAX_PENDING {bad!r} should be refused")
+
+from gateway_app import main as gw8_main
+gw8.MAX_PENDING = 2
+cap_a, _ = do_delete(c8, "orders", "test")
+check(len(cap_a) == 32 and all(ch in "0123456789abcdef" for ch in cap_a),
+      "fixes: request id is 32 hex chars (128-bit)")
+cap_b, _ = do_delete(c8, "orders", "real")
+vx_calls = fake.n
+r = c8.post("/actions", json={"action": "delete_rows", "table": "orders",
+                              "filter": {"status": "test"}, "reason": "over cap"},
+            headers=GH)
+check(r.status_code == 429 and "too many pending" in r.json()["detail"],
+      f"fixes: submission over pending cap refused 429 ({r.status_code})")
+check(fake.n == vx_calls, "fixes: cap refusal created no fork, disk or point")
+check(len(gw8.pending) == 2, "fixes: pending stays at cap after refusal")
+check(c8.post(f"/actions/{cap_b}/reject", headers=AH).status_code == 200,
+      "fixes: reject frees a pending slot")
+cap_c, _ = do_delete(c8, "orders", "real")
+check(cap_c in gw8.pending, "fixes: submission works again after reject")
+# Expired pending are pruned before counting.
+clock8 = [4_000_000.0]
+gw8.now = lambda: clock8[0]
+for req in gw8.pending.values():
+    req["created_at"] = clock8[0]
+clock8[0] += gw8.APPROVAL_TTL_SECONDS + 1
+cap_d, _ = do_delete(c8, "orders", "test")
+check(list(gw8.pending) == [cap_d], "fixes: expired pending pruned before cap count")
+gw8.MAX_PENDING = 20
+
+# Forced id collision never overwrites pending or applied.
+real_token_hex = gw8_main.secrets.token_hex
+collisions = iter([cap_d, "e" * 32, "f" * 32])
+gw8_main.secrets.token_hex = lambda n: next(collisions)
+try:
+    gw8.applied["e" * 32] = {"table": "orders", "sql": "x", "report": {},
+                             "restore_point": "pnt_x", "restore_disk": "dsk_x",
+                             "states": {}, "tables": [], "rows_before": 0}
+    coll_id, _ = do_delete(c8, "orders", "real")
+finally:
+    gw8_main.secrets.token_hex = real_token_hex
+    gw8.applied.pop("e" * 32, None)
+check(coll_id == "f" * 32 and cap_d in gw8.pending,
+      f"fixes: forced id collision regenerated, existing pending untouched ({coll_id}, {list(gw8.pending)})")
+check(c8.post(f"/actions/{coll_id}/reject", headers=AH).status_code == 200,
+      "fixes: collision-test request rejected")
+
+# Forged chained entry cannot be laundered by a normal event, and
+# approval applies nothing while the log is untrusted.
+orig8_log = open("audit.log").read()
+orig8_head = open("audit.log.head").read()
+entries8 = [json.loads(l) for l in orig8_log.splitlines()]
+forged8 = dict(entries8[-1], event="applied", request="forged-fixes",
+               prev=entries8[-1]["hash"])
+forged8.pop("hash")
+forged8["hash"] = hashlib.sha256(
+    json.dumps(forged8, sort_keys=True).encode()).hexdigest()
+with open("audit.log", "a") as fh:
+    fh.write(json.dumps(forged8) + "\n")
+tampered_log = open("audit.log").read()
+orders_before = len(fake.machines[gw8.DB_ID]["tables"]["orders"])
+r = c8.post(f"/actions/{cap_d}/approve", headers=AH)
+check(r.status_code == 500 and "audit log cannot be trusted" in r.json()["detail"],
+      f"fixes: approve on forged log denied 500 ({r.status_code})")
+check(len(fake.machines[gw8.DB_ID]["tables"]["orders"]) == orders_before,
+      "fixes: denied approval applied nothing")
+check(cap_d in gw8.pending, "fixes: denied approval keeps request pending")
+check(open("audit.log").read() == tampered_log
+      and open("audit.log.head").read() == orig8_head,
+      "fixes: denied event wrote nothing, head byte-identical")
+r = c8.post(f"/actions/{cap_d}/reject", headers=AH)
+check(r.status_code == 500 and cap_d in gw8.pending,
+      "fixes: reject on forged log denied, request still pending")
+check(c8.get("/history", headers=AH).status_code == 500,
+      "fixes: forged entry never served in history")
+open("audit.log", "w").write(orig8_log)
+open("audit.log.head", "w").write(orig8_head)
+check(c8.post(f"/actions/{cap_d}/reject", headers=AH).status_code == 200,
+      "fixes: restored log lets the request proceed")
+
+# Delete commits but audit write fails: say applied, give restore point,
+# keep the in-process rollback entry.
+unlogged_id, _ = do_delete(c8, "orders", "test")
+real_log = gw8_main.log
+def failing_applied_log(event, **data):
+    if event == "applied":
+        raise OSError("simulated audit write failure")
+    return real_log(event, **data)
+gw8_main.log = failing_applied_log
+try:
+    r = c8.post(f"/actions/{unlogged_id}/approve", headers=AH)
+finally:
+    gw8_main.log = real_log
+detail = r.json()["detail"]
+check(r.status_code == 500 and detail["status"] == "applied"
+      and detail["audit_logged"] is False
+      and "was applied and committed" in detail["message"],
+      f"fixes: applied-but-unlogged says so clearly ({r.status_code})")
+check(bool(detail["restore_point"]) and bool(detail["restore_disk"]),
+      "fixes: applied-but-unlogged gives restore point and disk")
+check(len(fake.machines[gw8.DB_ID]["tables"]["orders"]) == 3,
+      "fixes: applied-but-unlogged delete really committed (5 -> 3)")
+check(unlogged_id in gw8.applied,
+      "fixes: in-memory rollback entry retained after audit failure")
+r = c8.post(f"/actions/{unlogged_id}/rollback", headers=AH)
+check(r.status_code == 200
+      and len(fake.machines[gw8.DB_ID]["tables"]["orders"]) == 5,
+      "fixes: rollback still works in-process after audit failure")
+
+# Missing or blank DB_ID: clear startup error, no traceback.
+import subprocess
+for label, value in (("missing", None), ("blank", "  ")):
+    env = dict(os.environ, PYTHONPATH=str(REPO))
+    if value is None:
+        env.pop("DB_ID", None)
+    else:
+        env["DB_ID"] = value
+    proc = subprocess.run([sys.executable, "-c", "import gateway_app.config"],
+                          capture_output=True, text=True, env=env, cwd=BASE_RUN)
+    check(proc.returncode != 0 and "DB_ID is not set" in proc.stderr
+          and "Traceback" not in proc.stderr and "KeyError" not in proc.stderr,
+          f"fixes: {label} DB_ID refused clearly ({proc.stderr.strip()})")
+
+
 print("ALL FAKE-VX TESTS PASS")

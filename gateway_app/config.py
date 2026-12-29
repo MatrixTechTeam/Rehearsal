@@ -3,7 +3,10 @@ import os
 import threading
 import time
 
-DB_ID = os.environ["DB_ID"]                # initial database machine, unless DB_FILE says otherwise
+DB_ID = (os.environ.get("DB_ID") or "").strip()
+if not DB_ID:
+    raise SystemExit("DB_ID is not set: set DB_ID to the initial database machine id")
+# initial database machine, unless DB_FILE says otherwise
 DB_FILE = os.environ.get("DB_FILE", "current_db.txt")  # current DB id, survives restarts (rollback switches it)
 APPROVAL_KEY = os.environ["APPROVAL_KEY"]  # only the human has this
 AGENT_KEY = os.environ["AGENT_KEY"]        # the agent can only submit
@@ -41,8 +44,15 @@ def _parse_risk_rows(raw):
     return _parse_positive_int("RISK_ROWS", raw, 100)
 
 
+def _parse_max_pending(raw):
+    """MAX_PENDING: pending approvals allowed at once; more are refused
+    before any rehearsal fork is created."""
+    return _parse_positive_int("MAX_PENDING", raw, 20)
+
+
 APPROVAL_TTL_SECONDS = _parse_ttl(os.environ.get("APPROVAL_TTL_SECONDS"))
 RISK_ROWS = _parse_risk_rows(os.environ.get("RISK_ROWS"))
+MAX_PENDING = _parse_max_pending(os.environ.get("MAX_PENDING"))
 now = time.time   # injectable clock; tests replace config.now
 
 lock = threading.Lock()   # one operation at a time

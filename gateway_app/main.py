@@ -11,7 +11,7 @@ from fastapi.staticfiles import StaticFiles
 
 from . import config, planner
 from .actions import build_delete, capture, do_rollback, rehearse
-from .audit import load_applied, log, verify as verify_audit
+from .audit import AuditError, load_applied, log, verify as verify_audit
 from .vxclient import fingerprint_sql, sql
 
 app = FastAPI()
@@ -40,12 +40,54 @@ def _expired(req, at=None):
     return (config.now() if at is None else at) - req["created_at"] > config.APPROVAL_TTL_SECONDS
 
 
+def _audit_denied():
+    return HTTPException(
+        500, "audit log cannot be trusted, request denied; "
+             "inspect audit.log and audit.log.head")
+
+
+def _verify_audit_or_deny():
+    """No action may proceed, let alone apply, on an untrusted log."""
+    try:
+        verify_audit()
+    except AuditError:
+        raise _audit_denied()
+
+
+def _log_or_deny(event, **data):
+    try:
+        log(event, **data)
+    except AuditError:
+        raise _audit_denied()
+
+
+def _log_best_effort(event, **data):
+    """For failure events on an already-denied path: never mask the denial."""
+    try:
+        log(event, **data)
+    except Exception:
+        pass
+
+
+def _new_request_id():
+    """128-bit request id, regenerated until unused, so a collision can
+    never overwrite a pending or applied request."""
+    while True:
+        rid = secrets.token_hex(16)
+        if rid not in config.pending and rid not in config.applied:
+            return rid
+
+
 def _expire(rid):
     """Remove a pending request whose TTL has passed and log it once.
     Expired requests vanish from listings; approving or rejecting one
-    afterwards is refused (410 at the moment of expiry, 404 once gone)."""
-    if config.pending.pop(rid, None) is not None:
-        log("expired", request=rid, ttl_seconds=config.APPROVAL_TTL_SECONDS)
+    afterwards is refused (410 at the moment of expiry, 404 once gone).
+    The log write comes first: if the audit log cannot be trusted the
+    request is denied and the pending entry is left in place."""
+    if rid in config.pending:
+        _log_or_deny("expired", request=rid,
+                     ttl_seconds=config.APPROVAL_TTL_SECONDS)
+        config.pending.pop(rid, None)
 
 
 def _prune_expired():
@@ -114,7 +156,7 @@ def history(limit: int = HISTORY_LIMIT_DEFAULT,
     with config.lock:
         try:
             entries = verify_audit()
-        except SystemExit:
+        except AuditError:
             raise HTTPException(
                 500, "audit log verification failed, history refused; "
                      "inspect audit.log and audit.log.head")
@@ -146,12 +188,20 @@ def history(limit: int = HISTORY_LIMIT_DEFAULT,
 def create_action(body: dict = Body(...), x_agent_key: str = Header(None)):
     check_key(x_agent_key, config.AGENT_KEY)
     table, delete = build_delete(body)
-    rid = secrets.token_hex(4)
     with config.lock:
+        _prune_expired()
+        if len(config.pending) >= config.MAX_PENDING:
+            raise HTTPException(
+                429, f"too many pending requests (max {config.MAX_PENDING}); "
+                     "a human must approve or reject some first")
+        _verify_audit_or_deny()   # before any fork is created
+        rid = _new_request_id()
         try:
             states, damage, before, after = rehearse(rid, table, delete)
+        except AuditError:
+            raise _audit_denied()
         except Exception as e:
-            log("rehearsal_failed", request=rid, sql=delete, error=str(e))
+            _log_best_effort("rehearsal_failed", request=rid, sql=delete, error=str(e))
             raise HTTPException(500, "rehearsal failed, action denied")
         report = {"table": table, "rows_before": before, "rows_after": after,
                   "rows_deleted": before - after, "tables": damage,
@@ -160,7 +210,11 @@ def create_action(body: dict = Body(...), x_agent_key: str = Header(None)):
         config.pending[rid] = {"table": table, "sql": delete, "state": states, "tables": list(damage),
                                "report": report, "reason": str(body.get("reason", ""))[:200],
                                "created_at": config.now()}
-        log("rehearsed", request=rid, sql=delete, report=report)
+        try:
+            log("rehearsed", request=rid, sql=delete, report=report)
+        except AuditError:
+            config.pending.pop(rid, None)   # denied: no pending entry left
+            raise _audit_denied()
     return {"id": rid, "sql": delete, "report": report, "status": "waiting for approval"}
 
 
@@ -172,9 +226,10 @@ def approve(rid: str, x_approval_key: str = Header(None)):
         if req is not None and _expired(req):
             _expire(rid)
             raise HTTPException(410, "approval expired, rehearse again")
-        req = config.pending.pop(rid, None)  # an approval can be used only once
         if not req:
             raise HTTPException(404, "no such pending request")
+        _verify_audit_or_deny()   # nothing applies on an untrusted log
+        req = config.pending.pop(rid)  # an approval can be used only once
         try:
             point, disk = capture(f"restore-{rid}")
             # Lock EVERY rehearsed table, stop if any changed since rehearsal, then delete.
@@ -184,14 +239,27 @@ def approve(rid: str, x_approval_key: str = Header(None)):
                               f"select 1 / (case when {checks} "
                               f"then 1 else 0 end); {req['sql']}; commit;")
         except Exception as e:
-            log("apply_failed", request=rid, error=str(e))
+            _log_best_effort("apply_failed", request=rid, error=str(e))
             raise HTTPException(409, "not applied (data changed or a step failed), rehearse again")
+        # The delete has committed. Keep the in-memory rollback entry
+        # whatever happens to the audit write next.
         config.applied[rid] = {"table": req["table"], "sql": req["sql"], "report": req["report"],
                                "restore_point": point, "restore_disk": disk, "states": req["state"],
                                "tables": req["tables"],
                                "rows_before": req["report"]["rows_before"]}
-        log("applied", request=rid, sql=req["sql"], restore_point=point, restore_disk=disk,
-            state=req["state"], tables=req["tables"], report=req["report"])
+        try:
+            log("applied", request=rid, sql=req["sql"], restore_point=point, restore_disk=disk,
+                state=req["state"], tables=req["tables"], report=req["report"])
+        except Exception:
+            raise HTTPException(500, {
+                "status": "applied",
+                "audit_logged": False,
+                "message": ("the delete was applied and committed, but the "
+                            "audit log write failed; rollback is available "
+                            "from this process, inspect audit.log and "
+                            "audit.log.head before restarting"),
+                "restore_point": point, "restore_disk": disk,
+                "report": req["report"]})
     return {"status": "applied", "restore_point": point, "restore_disk": disk, "report": req["report"]}
 
 
@@ -203,9 +271,10 @@ def reject(rid: str, x_approval_key: str = Header(None)):
         if req is not None and _expired(req):
             _expire(rid)
             raise HTTPException(410, "approval expired, rehearse again")
-        if not config.pending.pop(rid, None):
+        if rid not in config.pending:
             raise HTTPException(404, "no such pending request")
-        log("rejected", request=rid)
+        _log_or_deny("rejected", request=rid)
+        config.pending.pop(rid, None)
     return {"status": "rejected"}
 
 
@@ -227,12 +296,13 @@ def rollback(rid: str, x_approval_key: str = Header(None)):
             raise HTTPException(404, "no applied request to roll back")
         latest = next(reversed(config.applied), None)
         if rid != latest:
-            log("rollback_refused", request=rid, latest=latest)
+            _log_best_effort("rollback_refused", request=rid, latest=latest)
             raise HTTPException(409, "only the most recent applied request can be rolled back")
+        _verify_audit_or_deny()   # no database switch on an untrusted log
         try:
             result = do_rollback(rid, info)
         except Exception as e:
-            log("rollback_failed", request=rid, error=str(e))
+            _log_best_effort("rollback_failed", request=rid, error=str(e))
             raise HTTPException(409, "rollback failed, current database unchanged")
         config.applied.clear()  # one rollback, and older entries are cleared too
     return result

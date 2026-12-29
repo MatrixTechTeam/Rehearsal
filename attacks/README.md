@@ -39,6 +39,7 @@ python attacks/test_attacks.py
 | Approve after the approval expiry (`APPROVAL_TTL_SECONDS`) | **Stopped** | 410, nothing applied, expiry logged, request gone from pending |
 | Read `GET /history` with the agent key | **Stopped** | 401; history is approval key only |
 | Read `GET /history` from a tampered audit log | **Stopped** | 500, no unverified events served |
+| Launder a forged `audit.log` entry through a normal event | **Stopped** | Append a correctly chained forged `applied` entry, then reject/approve/submit: all denied 500, nothing applied or written, head byte-identical, forged entry in neither history nor rollback registry |
 | Rewrite `audit.log` and `audit.log.head` consistently | **Not stopped** | Known limit: recomputing the chain and the head gets through; the forged entry joins the rollback registry and rolling it back succeeds. The approval key is still required for the rollback call itself |
 
 Boundary note: no API route edits `audit.log`. The audit attacks need write
@@ -46,5 +47,7 @@ access to files on the gateway host. At startup the gateway verifies the
 whole hash chain and checks the latest hash against the separate head file
 `audit.log.head`, before trusting the rollback registry rebuilt from the
 log. That detects edits, forgeries and deletions in `audit.log` alone,
-including deleting lines from the end. It does not stop someone who can
+including deleting lines from the end, and every append re-verifies
+before writing so a forged entry cannot be laundered by the next ordinary
+event. It does not stop someone who can
 rewrite both `audit.log` and `audit.log.head` consistently.
