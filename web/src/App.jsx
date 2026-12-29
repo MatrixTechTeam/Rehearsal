@@ -76,15 +76,41 @@ export default function App() {
   }
 
   function effectHead(a) {
+    const r = a.report
+    const isUpdate = a.action === 'update_rows' || r.action === 'update_rows'
+    const kv = (obj) =>
+      Object.entries(obj || {})
+        .map(([k, v]) => `${k} = '${v}'`)
+        .join(', ')
     return (
       <>
-        <p className="flex flex-wrap items-baseline gap-x-3">
-          <span className="text-xl font-medium tabular-nums">{fmt(a.report.rows_deleted)}</span>
-          <span className="text-muted-foreground">rows deleted from {a.report.table}</span>
-        </p>
-        <p className="mt-3 text-muted-foreground tabular-nums">
-          {fmt(a.report.rows_before)} → {fmt(a.report.rows_after)} rows in {a.report.table}
-        </p>
+        {isUpdate ? (
+          <>
+            <p className="flex flex-wrap items-baseline gap-x-3">
+              <span className="text-xl font-medium tabular-nums">{fmt(r.rows_matched ?? r.rows_changed ?? 0)}</span>
+              <span className="text-muted-foreground">rows matched in {r.table}</span>
+            </p>
+            <p className="mt-3 tabular-nums">
+              <span className="font-medium">{fmt(r.rows_changed ?? 0)} rows changed</span>
+              <span className="text-muted-foreground">
+                {' · '}
+                <span className="font-mono text-[13px]">{kv(r.filter)}</span>
+                {' → '}
+                <span className="font-mono text-[13px]">{kv(r.set)}</span>
+              </span>
+            </p>
+          </>
+        ) : (
+          <>
+            <p className="flex flex-wrap items-baseline gap-x-3">
+              <span className="text-xl font-medium tabular-nums">{fmt(r.rows_deleted)}</span>
+              <span className="text-muted-foreground">rows deleted from {r.table}</span>
+            </p>
+            <p className="mt-3 text-muted-foreground tabular-nums">
+              {fmt(r.rows_before)} → {fmt(r.rows_after)} rows in {r.table}
+            </p>
+          </>
+        )}
         {(() => {
           const others = Object.entries(a.report.tables || {}).filter(
             ([t, d]) => t !== a.report.table && (d.rows_deleted > 0 || d.rows_changed > 0),
