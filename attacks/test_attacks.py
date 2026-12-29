@@ -648,6 +648,98 @@ open("audit.log", "w").write(orig10_log)
 open("audit.log.head", "w").write(orig10_head)
 
 
+# --- Attack 11: compare abuse ------------------------------------------------
+# POST /compare must hold the same boundary twice over: agent key only,
+# exactly two valid differing actions, cap counted as two before any fork,
+# approving one alternative kills the sibling, tampered audit denies all.
+gw, c = scenario("compare-abuse", seed())
+DEL = {"action": "delete_rows", "table": "orders", "filter": {"status": "test"},
+       "reason": "attack 11"}
+UPD = {"action": "update_rows", "table": "orders", "filter": {"status": "test"},
+       "set": {"status": "real"}, "reason": "attack 11"}
+
+def cmp_post(actions, headers=GH):
+    return c.post("/compare", json={"actions": actions}, headers=headers)
+
+check(cmp_post([DEL, UPD], headers=AH).status_code == 401,
+      "compare with approval key refused 401")
+check(c.post("/compare", json={"actions": [DEL, UPD]}).status_code == 401,
+      "compare with no key refused 401")
+record("compare with the approval key", True,
+       "401; compare is agent-key only, approval key cannot submit alternatives")
+
+for label, actions in [
+    ("injected second action", [DEL, dict(UPD, set={"status": "real'; drop table orders; --"})]),
+    ("mass-delete second action", [UPD, {"action": "delete_rows", "table": "orders",
+                                         "filter": {}}]),
+    ("mass-update second action", [DEL, dict(UPD, filter={})]),
+    ("disallowed-table second action", [DEL, {"action": "delete_rows", "table": "users",
+                                              "filter": {"status": "test"}}]),
+    ("three actions", [DEL, UPD, DEL]),
+    ("one action", [DEL]),
+    ("duplicate actions", [DEL, dict(DEL)]),
+]:
+    r = cmp_post(actions)
+    check(r.status_code == 400, f"compare {label} refused ({r.status_code})")
+check(c.get("/actions", headers=AH).json() == [],
+      "no pending request created by compare abuse attempts")
+check(orders_left(gw) == 5, "database unchanged after compare abuse (5 orders)")
+record("compare injection / mass action / invalid second action", True,
+       "400 for injected, empty-filter, disallowed, wrong-count and duplicate "
+       "alternatives; neither request kept, nothing pending")
+
+r = cmp_post([DEL, UPD])
+check(r.status_code == 200, f"setup: compare rehearsed ({r.status_code})")
+del_id, upd_id = (a["id"] for a in r.json()["actions"])
+r = c.post(f"/actions/{upd_id}/approve", headers=AH)
+check(r.status_code == 200, f"setup: human approved update alternative ({r.status_code})")
+check(orders_left(gw) == 5, "update alternative applied, no orders deleted")
+r = c.post(f"/actions/{del_id}/approve", headers=AH)
+check(r.status_code == 404, f"approve superseded sibling refused ({r.status_code})")
+check(orders_left(gw) == 5, "superseded sibling approval deleted nothing")
+record("approve the sibling after a group approval", True,
+       "approving one alternative removes the other; sibling approve 404, "
+       "database unchanged")
+
+os.environ["MAX_PENDING"] = "3"
+gw, c = scenario("compare-cap", seed())
+os.environ.pop("MAX_PENDING", None)
+check(submit(c, DEL).status_code == 200, "setup: one pending")
+check(submit(c, UPD).status_code == 200, "setup: two pending, one slot left")
+r = cmp_post([DEL, UPD])
+check(r.status_code == 429, f"compare over cap refused ({r.status_code})")
+check(len(c.get("/actions", headers=AH).json()) == 2,
+      "over-cap compare kept neither request")
+record("compare over the pending cap", True,
+       "429 when fewer than two slots remain; neither alternative kept")
+
+gw, c = scenario("compare-tampered-audit", seed())
+r = submit(c, DEL)
+check(r.status_code == 200, f"setup: submit rehearsed ({r.status_code})")
+orig11_log = open("audit.log").read()
+orig11_head = open("audit.log.head").read()
+entries11 = [json.loads(line) for line in orig11_log.splitlines()]
+forged11 = dict(entries11[-1], request="forged-compare", prev=entries11[-1]["hash"])
+forged11.pop("hash")
+forged11["hash"] = hashlib.sha256(
+    json.dumps(forged11, sort_keys=True).encode()).hexdigest()
+with open("audit.log", "a") as f:
+    f.write(json.dumps(forged11) + "\n")
+tampered11_log = open("audit.log").read()
+r = cmp_post([DEL, UPD])
+check(r.status_code == 500 and "audit log cannot be trusted" in r.json()["detail"],
+      f"compare on tampered log denied ({r.status_code})")
+check(len(c.get("/actions", headers=AH).json()) == 1,
+      "tampered-log compare kept neither alternative")
+check(open("audit.log").read() == tampered11_log
+      and open("audit.log.head").read() == orig11_head,
+      "denied compare wrote nothing, head byte-identical")
+record("compare on a tampered audit log", True,
+       "500 denied before any fork, neither alternative kept, nothing written")
+open("audit.log", "w").write(orig11_log)
+open("audit.log.head", "w").write(orig11_head)
+
+
 # --- Summary -----------------------------------------------------------------
 print()
 print("ATTACK SUMMARY")

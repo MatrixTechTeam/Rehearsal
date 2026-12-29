@@ -69,13 +69,25 @@ def _log_best_effort(event, **data):
         pass
 
 
-def _new_request_id():
+def _new_request_id(reserved=()):
     """128-bit request id, regenerated until unused, so a collision can
-    never overwrite a pending or applied request."""
+    never overwrite a pending or applied request. `reserved` holds ids
+    minted earlier in the same request (compare) that are not pending yet."""
     while True:
         rid = secrets.token_hex(16)
-        if rid not in config.pending and rid not in config.applied:
+        if rid not in config.pending and rid not in config.applied \
+                and rid not in reserved:
             return rid
+
+
+def _new_group_id():
+    """128-bit compare group id, regenerated until it collides with no
+    pending request id and no live group."""
+    while True:
+        gid = secrets.token_hex(16)
+        if gid not in config.pending and gid not in config.applied and all(
+                q.get("group_id") != gid for q in config.pending.values()):
+            return gid
 
 
 def _expire(rid):
@@ -86,6 +98,7 @@ def _expire(rid):
     request is denied and the pending entry is left in place."""
     if rid in config.pending:
         _log_or_deny("expired", request=rid,
+                     group_id=config.pending[rid].get("group_id"),
                      ttl_seconds=config.APPROVAL_TTL_SECONDS)
         config.pending.pop(rid, None)
 
@@ -130,7 +143,8 @@ def list_actions(x_approval_key: str = Header(None)):
                  "expires_at": q["created_at"] + config.APPROVAL_TTL_SECONDS,
                  "expires_in": max(0, math.ceil(
                      q["created_at"] + config.APPROVAL_TTL_SECONDS - at)),
-                 "risk": risk_of(q["report"])}
+                 "risk": risk_of(q["report"]),
+                 "group_id": q.get("group_id")}
                 for rid, q in list(config.pending.items())]
 
 
@@ -139,7 +153,7 @@ def list_actions(x_approval_key: str = Header(None)):
 # in the log for operators and are not history.
 _HISTORY_EVENTS = {"rehearsed": "rehearsed", "applied": "approved",
                    "rejected": "rejected", "expired": "expired",
-                   "rolled_back": "rolled_back"}
+                   "rolled_back": "rolled_back", "superseded": "superseded"}
 HISTORY_LIMIT_DEFAULT = 100
 HISTORY_LIMIT_MAX = 500
 
@@ -188,12 +202,75 @@ def history(limit: int = HISTORY_LIMIT_DEFAULT,
                 event["hidden_damage"] = report["hidden_damage"]
             if entry.get("sql"):
                 event["sql"] = entry["sql"]
+            if entry.get("group_id"):
+                event["group_id"] = entry["group_id"]
             if kind == "expired" and "ttl_seconds" in entry:
                 event["ttl_seconds"] = entry["ttl_seconds"]
             events.append(event)
             if len(events) >= limit:
                 break
         return events
+
+
+def _make_report(kind, table, meta, damage, before, after, matched_count):
+    if kind == "update_rows":
+        target = damage[table]
+        # Hidden damage for an update: anything beyond the matched rows
+        # changing in the target table (extra rows changed, rows deleted
+        # or inserted, matched rows not all changed), or any change in
+        # another table (trigger/cascade side effects).
+        hidden = (after != before or target["rows_deleted"] > 0
+                  or target["rows_changed"] != matched_count
+                  or any(t != table and (d["rows_deleted"] or d["rows_changed"])
+                         for t, d in damage.items()))
+        return {"action": kind, "table": table, "filter": meta["filter"],
+                "set": meta["set"], "rows_before": before, "rows_after": after,
+                "rows_matched": matched_count,
+                "rows_changed": target["rows_changed"],
+                "rows_deleted": target["rows_deleted"],
+                "rows_changed_total": sum(d["rows_changed"] + d["rows_deleted"]
+                                          for d in damage.values()),
+                "tables": damage, "hidden_damage": hidden}
+    return {"table": table, "rows_before": before, "rows_after": after,
+            "rows_deleted": before - after, "tables": damage,
+            "hidden_damage": any(t != table and (d["rows_deleted"] or d["rows_changed"])
+                                 for t, d in damage.items())}
+
+
+def _rehearse_pending(rid, body, kind, table, statement, meta, group_id=None):
+    """Rehearse one validated action on its own hardened fork and build
+    its pending entry. Writes no audit event and inserts nothing: the
+    caller inserts and logs, so compare can keep neither request when
+    either rehearsal fails. Caller holds the lock and has verified the
+    audit log and the pending cap."""
+    matched = next(iter(meta["filter"].items())) if kind == "update_rows" else None
+    try:
+        states, damage, before, after, matched_count = rehearse(
+            rid, table, statement, matched=matched)
+    except AuditError:
+        raise _audit_denied()
+    except Exception as e:
+        _log_best_effort("rehearsal_failed", request=rid, sql=statement,
+                         group_id=group_id, error=str(e))
+        raise HTTPException(500, "rehearsal failed, action denied")
+    report = _make_report(kind, table, meta, damage, before, after, matched_count)
+    entry = {"action": kind, "table": table, "sql": statement,
+             "state": states, "tables": list(damage), "report": report,
+             "reason": str(body.get("reason", ""))[:200],
+             "group_id": group_id, "created_at": config.now()}
+    return entry, report
+
+
+def _insert_pending(rid, entry):
+    """Insert a rehearsed request and log it. If the audit write fails
+    the pending entry is removed again: denied means nothing pending."""
+    config.pending[rid] = entry
+    try:
+        log("rehearsed", request=rid, sql=entry["sql"], report=entry["report"],
+            group_id=entry.get("group_id"))
+    except AuditError:
+        config.pending.pop(rid, None)
+        raise _audit_denied()
 
 
 @app.post("/actions")
@@ -208,51 +285,71 @@ def create_action(body: dict = Body(...), x_agent_key: str = Header(None)):
                      "a human must approve or reject some first")
         _verify_audit_or_deny()   # before any fork is created
         rid = _new_request_id()
-        matched = None
-        if kind == "update_rows":
-            matched = next(iter(meta["filter"].items()))
-        try:
-            states, damage, before, after, matched_count = rehearse(
-                rid, table, statement, matched=matched)
-        except AuditError:
-            raise _audit_denied()
-        except Exception as e:
-            _log_best_effort("rehearsal_failed", request=rid, sql=statement, error=str(e))
-            raise HTTPException(500, "rehearsal failed, action denied")
-        if kind == "update_rows":
-            target = damage[table]
-            # Hidden damage for an update: anything beyond the matched rows
-            # changing in the target table (extra rows changed, rows deleted
-            # or inserted, matched rows not all changed), or any change in
-            # another table (trigger/cascade side effects).
-            hidden = (after != before or target["rows_deleted"] > 0
-                      or target["rows_changed"] != matched_count
-                      or any(t != table and (d["rows_deleted"] or d["rows_changed"])
-                             for t, d in damage.items()))
-            report = {"action": kind, "table": table, "filter": meta["filter"],
-                      "set": meta["set"], "rows_before": before, "rows_after": after,
-                      "rows_matched": matched_count,
-                      "rows_changed": target["rows_changed"],
-                      "rows_deleted": target["rows_deleted"],
-                      "rows_changed_total": sum(d["rows_changed"] + d["rows_deleted"]
-                                                for d in damage.values()),
-                      "tables": damage, "hidden_damage": hidden}
-        else:
-            report = {"table": table, "rows_before": before, "rows_after": after,
-                      "rows_deleted": before - after, "tables": damage,
-                      "hidden_damage": any(t != table and (d["rows_deleted"] or d["rows_changed"])
-                                           for t, d in damage.items())}
-        config.pending[rid] = {"action": kind, "table": table, "sql": statement,
-                               "state": states, "tables": list(damage),
-                               "report": report, "reason": str(body.get("reason", ""))[:200],
-                               "created_at": config.now()}
-        try:
-            log("rehearsed", request=rid, sql=statement, report=report)
-        except AuditError:
-            config.pending.pop(rid, None)   # denied: no pending entry left
-            raise _audit_denied()
+        entry, report = _rehearse_pending(rid, body, kind, table, statement, meta)
+        _insert_pending(rid, entry)
     return {"id": rid, "action": kind, "sql": statement, "report": report,
-            "status": "waiting for approval"}
+            "group_id": None, "status": "waiting for approval"}
+
+
+@app.post("/compare")
+def compare_actions(body: dict = Body(...), x_agent_key: str = Header(None)):
+    """Rehearse exactly two alternative actions, each on its own fork,
+    and leave both pending under one group id for a human to choose.
+    Agent key only. Atomic: if validation or either rehearsal fails,
+    neither request is kept (no pending entries, no rehearsed audit
+    events) and the forks are cleaned up by rehearse() itself.
+    Approving one later removes the other; rejecting one leaves the
+    other pending. A compare counts as two against the pending cap."""
+    check_key(x_agent_key, config.AGENT_KEY)
+    if set(body) != {"actions"} or not isinstance(body["actions"], list) \
+            or len(body["actions"]) != 2 \
+            or not all(isinstance(a, dict) for a in body["actions"]):
+        raise HTTPException(
+            400, 'body must be {"actions": [<action>, <action>]} with exactly two actions')
+    built = [build_action(a) for a in body["actions"]]  # same validation as /actions
+    # Identical alternatives are refused: comparing an action with itself
+    # burns two forks and two pending slots to offer no choice.
+    identities = [(kind, statement) for kind, _t, statement, _m in built]
+    if identities[0] == identities[1]:
+        raise HTTPException(400, "compare actions must differ")
+    with config.lock:
+        _prune_expired()
+        if len(config.pending) + 2 > config.MAX_PENDING:
+            raise HTTPException(
+                429, f"too many pending requests (max {config.MAX_PENDING}); "
+                     "a compare needs two free slots, a human must approve "
+                     "or reject some first")
+        _verify_audit_or_deny()   # before any fork is created
+        group_id = _new_group_id()
+        rids, entries = [], []
+        for action_body, (kind, table, statement, meta) in zip(body["actions"], built):
+            rid = _new_request_id(reserved=rids)
+            try:
+                entry, _report = _rehearse_pending(
+                    rid, action_body, kind, table, statement, meta,
+                    group_id=group_id)
+            except HTTPException:
+                # Keep neither: the sibling rehearsed so far is discarded
+                # (internal audit note only, never a rehearsed event).
+                for done_rid in rids:
+                    _log_best_effort("compare_discarded", request=done_rid,
+                                     group_id=group_id)
+                raise
+            rids.append(rid)
+            entries.append(entry)
+        inserted = []
+        try:
+            for rid, entry in zip(rids, entries):
+                _insert_pending(rid, entry)
+                inserted.append(rid)
+        except HTTPException:
+            for rid in inserted:   # audit failed mid-insert: keep neither
+                config.pending.pop(rid, None)
+            raise
+    return {"group_id": group_id, "status": "waiting for approval",
+            "actions": [{"id": rid, "action": entry["action"], "sql": entry["sql"],
+                         "report": entry["report"], "group_id": group_id}
+                        for rid, entry in zip(rids, entries)]}
 
 
 @app.post("/actions/{rid}/approve")
@@ -278,8 +375,18 @@ def approve(rid: str, x_approval_key: str = Header(None)):
         except Exception as e:
             _log_best_effort("apply_failed", request=rid, error=str(e))
             raise HTTPException(409, "not applied (data changed or a step failed), rehearse again")
-        # The action has committed. Keep the in-memory rollback entry
-        # whatever happens to the audit write next.
+        # The action has committed. A grouped sibling is superseded by
+        # this approval: remove it now, before the audit write, so it
+        # can never be approved as well. (A failed approval above, stale
+        # or expired, never reaches here and leaves the sibling pending.)
+        superseded = None
+        if req.get("group_id"):
+            for sib_id, sib in list(config.pending.items()):
+                if sib.get("group_id") == req["group_id"]:
+                    superseded = sib_id
+                    config.pending.pop(sib_id, None)
+        # Keep the in-memory rollback entry whatever happens to the
+        # audit write next.
         config.applied[rid] = {"action": req.get("action", "delete_rows"),
                                "table": req["table"], "sql": req["sql"], "report": req["report"],
                                "restore_point": point, "restore_disk": disk, "states": req["state"],
@@ -287,7 +394,11 @@ def approve(rid: str, x_approval_key: str = Header(None)):
                                "rows_before": req["report"]["rows_before"]}
         try:
             log("applied", request=rid, sql=req["sql"], restore_point=point, restore_disk=disk,
-                state=req["state"], tables=req["tables"], report=req["report"])
+                state=req["state"], tables=req["tables"], report=req["report"],
+                group_id=req.get("group_id"))
+            if superseded:
+                log("superseded", request=superseded, group_id=req["group_id"],
+                    superseded_by=rid)
         except Exception:
             raise HTTPException(500, {
                 "status": "applied",
@@ -298,8 +409,11 @@ def approve(rid: str, x_approval_key: str = Header(None)):
                             "from this process, inspect audit.log and "
                             "audit.log.head before restarting"),
                 "restore_point": point, "restore_disk": disk,
+                "group_id": req.get("group_id"), "superseded": superseded,
                 "report": req["report"]})
-    return {"status": "applied", "restore_point": point, "restore_disk": disk, "report": req["report"]}
+    return {"status": "applied", "restore_point": point, "restore_disk": disk,
+            "group_id": req.get("group_id"), "superseded": superseded,
+            "report": req["report"]}
 
 
 @app.post("/actions/{rid}/reject")
@@ -312,9 +426,12 @@ def reject(rid: str, x_approval_key: str = Header(None)):
             raise HTTPException(410, "approval expired, rehearse again")
         if rid not in config.pending:
             raise HTTPException(404, "no such pending request")
-        _log_or_deny("rejected", request=rid)
-        config.pending.pop(rid, None)
-    return {"status": "rejected"}
+        # Rejecting one alternative leaves its grouped sibling pending:
+        # the human may still approve the other.
+        _log_or_deny("rejected", request=rid,
+                     group_id=config.pending[rid].get("group_id"))
+        group_id = config.pending.pop(rid, {}).get("group_id")
+    return {"status": "rejected", "group_id": group_id}
 
 
 @app.get("/rollbacks")
