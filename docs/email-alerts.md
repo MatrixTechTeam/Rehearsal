@@ -1,0 +1,66 @@
+# Email alerts for approval requests
+
+`email_alerts.py` is a separate process, outbound only. It polls the
+gateway on loopback and sends one plain-text email per new pending
+request, with a link to the approval page. The email contains no key
+and approves nothing by itself: the human opens the page, enters the
+approval key there, and approves, rejects or rolls back on the page.
+Open the link on your laptop with the ssh tunnel running.
+
+The gateway and the approval page are unchanged. Standard library
+only, no new dependency, no listening socket.
+
+## Environment variables
+
+| Variable | Meaning |
+| --- | --- |
+| `APPROVAL_KEY` | Gateway approval key. Sent only to the gateway on loopback, as a header. Never printed, logged or emailed. |
+| `APPROVAL_PAGE_URL` | Link put in the email, for example `http://127.0.0.1:5173/`. Must not contain the approval key. |
+| `GATEWAY_URL` | Optional, default `http://127.0.0.1:9000`. Must be http on loopback (`127.0.0.1`); anything else refuses startup. |
+| `SMTP_HOST` | SMTP server hostname, for Gmail `smtp.gmail.com`. |
+| `SMTP_PORT` | `465` (SSL) or `587` (STARTTLS). Both check certificates. |
+| `SMTP_USERNAME` | SMTP login, for Gmail the full Gmail address. |
+| `SMTP_PASSWORD` | SMTP password. For Gmail this is an App Password, see below. Never printed or logged. |
+| `SMTP_FROM` | From address on the alert email. |
+| `ALERT_EMAIL_TO` | Where alerts are sent. |
+| `EMAIL_POLL_SECONDS` | Optional, default `5`, between 1 and 300. |
+
+Missing or invalid settings refuse startup with a message naming the
+variable, never printing its value.
+
+## Gmail setup
+
+1. Use a dedicated Gmail account for alerts.
+2. Turn on 2-Step Verification for that account, then create an
+   App Password (Google Account, Security, App passwords). The normal
+   account password will not work for SMTP.
+3. Set `SMTP_HOST=smtp.gmail.com`, `SMTP_PORT=587` (or `465`),
+   `SMTP_USERNAME` to the Gmail address, `SMTP_PASSWORD` to the
+   App Password, and `SMTP_FROM` to the same Gmail address.
+4. Keep the App Password in your secret store (for example Envi) and
+   inject it as an environment variable at run time. Never commit it,
+   paste it into chat, or put it in the email.
+
+## Run it
+
+Run it on the same host as the gateway (it must reach the gateway on
+`127.0.0.1`), with the variables above set in the environment:
+
+```bash
+python3 email_alerts.py
+```
+
+It polls `GET /actions` every `EMAIL_POLL_SECONDS`, emails each new
+pending request once, and backs off when the gateway or SMTP is down.
+A request is only marked sent after SMTP accepts it, so failures
+retry without flooding duplicates.
+
+## Limits
+
+- Restarting the process re-sends alerts for still-pending requests,
+  same as the Discord bot. Sent state is kept in memory only.
+- The email is a notification, not a decision channel. Approving,
+  rejecting and rolling back happen only on the approval page, with
+  the approval key entered there.
+- The agent's reason is untrusted text: it is stripped of control
+  characters, truncated, and sent as plain text only.
