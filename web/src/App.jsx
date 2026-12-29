@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -10,15 +10,42 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 
 const fmt = (n) => new Intl.NumberFormat('en-US').format(n)
 
+function fmtCountdown(seconds) {
+  const s = Math.max(0, Math.ceil(seconds))
+  if (s <= 0) return 'Expired — refresh'
+  const m = Math.floor(s / 60)
+  const r = s % 60
+  return m > 0 ? `Expires in ${m}m ${String(r).padStart(2, '0')}s` : `Expires in ${r}s`
+}
+
+const HISTORY_LABELS = {
+  rehearsed: 'Rehearsed',
+  approved: 'Approved',
+  rejected: 'Rejected',
+  expired: 'Expired',
+  rolled_back: 'Rolled back',
+  superseded: 'Superseded',
+}
+
 export default function App() {
   const [keyInput, setKeyInput] = useState('')
   const [key, setKey] = useState('')
   const [unlocked, setUnlocked] = useState(false)
   const [pending, setPending] = useState([])
   const [applied, setApplied] = useState([])
+  const [history, setHistory] = useState([])
+  const [tab, setTab] = useState('queue')
+  const [loadedAt, setLoadedAt] = useState(null)
+  const [now, setNow] = useState(() => Date.now())
   const [loading, setLoading] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(null)
+
+  useEffect(() => {
+    if (!pending.length) return undefined
+    const t = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(t)
+  }, [pending.length])
 
   async function api(path, method, authKey = key, preserveError = false) {
     let res
@@ -34,6 +61,9 @@ export default function App() {
         setKey('')
         setKeyInput('')
         setUnlocked(false)
+        setPending([])
+        setApplied([])
+        setHistory([])
         setError('Wrong approval key. Enter the current key and try again.')
       } else {
         const detail = data.detail
@@ -52,8 +82,12 @@ export default function App() {
       const items = await api('/actions', 'GET', authKey, preserveError)
       if (items === null) return
       setPending(items)
+      setLoadedAt(Date.now())
+      setNow(Date.now())
       const done = await api('/rollbacks', 'GET', authKey, preserveError)
       if (done !== null) setApplied(done)
+      const events = await api('/history', 'GET', authKey, preserveError)
+      if (events !== null) setHistory(events)
     } finally {
       setLoading(false)
     }
@@ -208,6 +242,77 @@ export default function App() {
         </Alert>
       )}
 
+      <nav className="mt-8 flex gap-2" aria-label="Approval screen">
+        <Button type="button" variant={tab === 'queue' ? 'default' : 'secondary'} className="h-10 max-sm:min-h-11" onClick={() => setTab('queue')}>
+          Queue{pending.length ? ` (${pending.length})` : ''}
+        </Button>
+        <Button
+          type="button"
+          variant={tab === 'history' ? 'default' : 'secondary'}
+          className="h-10 max-sm:min-h-11"
+          onClick={() => {
+            setTab('history')
+            if (key) void load()
+          }}
+        >
+          History
+        </Button>
+      </nav>
+
+      {tab === 'history' ? (
+        <section className="mt-8">
+          <div className="mb-4 flex items-center justify-between gap-4">
+            <h2 className="text-2xl leading-[1.15] font-medium tracking-[-0.02em]">History</h2>
+            <Button type="button" variant="secondary" className="h-10 max-sm:min-h-11" disabled={loading || busy || !key} onClick={() => void load()}>
+              Refresh
+            </Button>
+          </div>
+          {loading ? (
+            <Skeleton className="h-44 w-full rounded-xl" />
+          ) : !unlocked ? (
+            <p className="py-2 text-muted-foreground">Enter the approval key to load history.</p>
+          ) : history.length === 0 ? (
+            <p className="py-2 text-muted-foreground">No history yet.</p>
+          ) : (
+            <div className="space-y-4">
+              {history.map((e, i) => (
+                <Card key={`${e.request}-${e.event}-${e.time}-${i}`} className="shadow-none">
+                  <CardContent className="pt-6">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Badge variant="secondary" className={e.hidden_damage ? 'text-accent' : undefined}>
+                        {HISTORY_LABELS[e.event] || e.event}
+                        {e.hidden_damage ? ' · hidden damage' : ''}
+                      </Badge>
+                      {e.time && <span className="text-sm text-muted-foreground">{new Date(e.time).toLocaleString()}</span>}
+                    </div>
+                    {(e.table || e.rows_deleted != null || e.rows_changed != null) && (
+                      <p className="mt-3 tabular-nums">
+                        {e.action === 'update_rows'
+                          ? `${fmt(e.rows_changed ?? 0)} rows changed`
+                          : e.rows_deleted != null
+                            ? `${fmt(e.rows_deleted)} rows deleted`
+                            : ''}
+                        {e.table ? <span className="text-muted-foreground"> in {e.table}</span> : null}
+                      </p>
+                    )}
+                    {e.sql && (
+                      <div className="mt-4 overflow-x-auto rounded-lg bg-secondary p-4 font-mono text-[13px] leading-relaxed whitespace-pre-wrap text-secondary-foreground break-words">
+                        {e.sql}
+                      </div>
+                    )}
+                    {e.request && (
+                      <p className="mt-4 border-t border-border pt-3 font-mono text-xs leading-relaxed break-all text-muted-foreground">
+                        Request {e.request}
+                      </p>
+                    )}
+                  </CardContent>
+                </Card>
+              ))}
+            </div>
+          )}
+        </section>
+      ) : (
+        <>
       <section className="mt-8">
         <div className="mb-4 flex items-center justify-between gap-4">
           <h2 className="text-2xl leading-[1.15] font-medium tracking-[-0.02em]">Waiting for approval</h2>
@@ -249,10 +354,15 @@ export default function App() {
                   className={`absolute inset-x-0 top-0 h-1 ${highRisk ? 'bg-accent' : 'bg-neutral-400'}`}
                 />
                 <CardContent className="pt-6">
-                  <div className="mb-3">
+                  <div className="mb-3 flex flex-wrap items-center gap-2">
                     <Badge variant="secondary" className={highRisk ? 'text-accent' : 'text-muted-foreground'}>
-                      {highRisk ? 'High risk' : 'Normal risk'}
+                      {highRisk ? (a.report.hidden_damage ? 'High risk · hidden damage' : 'High risk') : 'Normal risk'}
                     </Badge>
+                    {typeof a.expires_in === 'number' && (
+                      <span className="text-sm text-muted-foreground tabular-nums" aria-live="off">
+                        {fmtCountdown(a.expires_in - (loadedAt ? (now - loadedAt) / 1000 : 0))}
+                      </span>
+                    )}
                   </div>
                   {effectHead(a)}
                   <p className="mt-4">
@@ -343,6 +453,8 @@ export default function App() {
           </div>
         )}
       </section>
+        </>
+      )}
     </div>
   )
 }
