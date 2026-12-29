@@ -229,10 +229,21 @@ export default function App() {
           <p className="py-2 text-muted-foreground">Nothing waiting.</p>
         ) : (
           <div className="space-y-4">
-            {pending.map((a) => {
-              const highRisk = a.risk === 'high' || a.report.hidden_damage
-              return (
-              <Card key={a.id} className="relative overflow-hidden shadow-none">
+            {(() => {
+              const groups = new Map()
+              for (const a of pending) {
+                if (!a.group_id) continue
+                if (!groups.has(a.group_id)) groups.set(a.group_id, [])
+                groups.get(a.group_id).push(a)
+              }
+              const groupedIds = new Set(
+                [...groups.values()].filter((g) => g.length > 1).flat().map((a) => a.id),
+              )
+              const seenGroups = new Set()
+              const card = (a) => {
+                const highRisk = a.risk === 'high' || a.report.hidden_damage
+                return (
+              <Card key={a.id} className="relative h-full overflow-hidden shadow-none">
                 <span
                   aria-hidden
                   className={`absolute inset-x-0 top-0 h-1 ${highRisk ? 'bg-accent' : 'bg-neutral-400'}`}
@@ -258,8 +269,24 @@ export default function App() {
                   </div>
                 </CardContent>
               </Card>
-              )
-            })}
+                )
+              }
+              return pending.flatMap((a) => {
+                if (a.group_id && groupedIds.has(a.id)) {
+                  if (seenGroups.has(a.group_id)) return []
+                  seenGroups.add(a.group_id)
+                  return [
+                    <div key={a.group_id}>
+                      <p className="mb-3 font-medium">Alternatives — approving one removes the other.</p>
+                      <div className="grid gap-4 sm:grid-cols-2">
+                        {groups.get(a.group_id).map(card)}
+                      </div>
+                    </div>,
+                  ]
+                }
+                return [card(a)]
+              })
+            })()}
           </div>
         )}
       </section>
