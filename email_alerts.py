@@ -15,6 +15,7 @@ truncated before it goes into a plain-text email.
 Setup steps: docs/email-alerts.md
 """
 import json
+import math
 import logging
 import os
 import smtplib
@@ -26,7 +27,7 @@ import urllib.request
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from email.message import EmailMessage
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 log = logging.getLogger("greybox.email")
 
@@ -47,11 +48,19 @@ def _has_control(text):
 def _valid_email(value):
     if _has_control(value) or any(ch.isspace() for ch in value):
         return False
-    if value.count("@") != 1:
+    if value.count("@") != 1 or len(value) > 254:
         return False
     local, domain = value.rsplit("@", 1)
-    return bool(local) and "." in domain and not domain.startswith(".") \
-        and not domain.endswith(".")
+    if not local or len(local) > 64 or local.startswith(".") \
+            or local.endswith(".") or ".." in local:
+        return False
+    labels = domain.split(".")
+    if len(labels) < 2:
+        return False
+    return all(label and len(label) <= 63
+               and not label.startswith("-") and not label.endswith("-")
+               and all(ch.isalnum() or ch == "-" for ch in label)
+               for label in labels)
 
 
 @dataclass
@@ -86,13 +95,16 @@ class Config:
                 or _has_control(page_url):
             raise ConfigError(
                 "APPROVAL_PAGE_URL must be an http(s) URL with no credentials")
-        if approval_key in page_url:
+        if approval_key in page_url or approval_key in unquote(page_url):
             raise ConfigError(
                 "APPROVAL_PAGE_URL must not contain the approval key")
 
         smtp_host = required("SMTP_HOST")
         if _has_control(smtp_host) or any(ch.isspace() for ch in smtp_host) \
-                or "/" in smtp_host or "@" in smtp_host:
+                or any(ch in smtp_host for ch in "/@:") \
+                or smtp_host.startswith((".", "-")) \
+                or smtp_host.endswith((".", "-")) or ".." in smtp_host \
+                or not all(ch.isalnum() or ch in ".-" for ch in smtp_host):
             raise ConfigError("SMTP_HOST must be a hostname")
         raw_port = required("SMTP_PORT")
         try:
@@ -103,8 +115,11 @@ class Config:
             raise ConfigError("SMTP_PORT must be 465 or 587")
         smtp_username = required("SMTP_USERNAME")
         smtp_password = required("SMTP_PASSWORD")
-        if _has_control(smtp_username):
+        if _has_control(smtp_username) \
+                or any(ch.isspace() for ch in smtp_username):
             raise ConfigError("SMTP_USERNAME contains control characters")
+        if _has_control(smtp_password):
+            raise ConfigError("SMTP_PASSWORD contains control characters")
         smtp_from = required("SMTP_FROM")
         if not _valid_email(smtp_from):
             raise ConfigError("SMTP_FROM must be an email address")
@@ -115,7 +130,8 @@ class Config:
         gateway_url = (env.get("GATEWAY_URL") or DEFAULT_GATEWAY_URL).strip()
         parsed = urlparse(gateway_url)
         if parsed.scheme != "http" or parsed.hostname not in LOOPBACK_HOSTS \
-                or parsed.username or parsed.password:
+                or parsed.username or parsed.password or parsed.query \
+                or parsed.fragment or parsed.path not in ("", "/"):
             raise ConfigError(
                 "GATEWAY_URL must be http on loopback (127.0.0.1), "
                 "the approval key never leaves this host")
@@ -124,7 +140,7 @@ class Config:
             poll = float(raw_poll)
         except ValueError:
             raise ConfigError("EMAIL_POLL_SECONDS must be a number") from None
-        if not 1 <= poll <= 300:
+        if not math.isfinite(poll) or not 1 <= poll <= 300:
             raise ConfigError("EMAIL_POLL_SECONDS must be between 1 and 300")
         return cls(
             approval_key=approval_key,
@@ -173,7 +189,7 @@ class GatewayClient:
                 f"gateway /actions unreachable: {e.__class__.__name__}") from None
         if status != 200 or not isinstance(body, list):
             raise GatewayError(f"gateway /actions answered {status}")
-        return body
+        return [item for item in body if isinstance(item, dict)]
 
 
 def clean_text(value, limit=FIELD_MAX_CHARS):
@@ -208,8 +224,11 @@ def _fmt_deadline(item, now=None):
                 + max(0, int(item.get("expires_in")))
         except (TypeError, ValueError):
             return "unknown"
-    return datetime.fromtimestamp(stamp, timezone.utc).strftime(
-        "%Y-%m-%d %H:%M:%S UTC")
+    try:
+        return datetime.fromtimestamp(stamp, timezone.utc).strftime(
+            "%Y-%m-%d %H:%M:%S UTC")
+    except (OverflowError, OSError, ValueError):
+        return "unknown"
 
 
 def _fmt_mapping(mapping):
@@ -224,7 +243,11 @@ def _fmt_mapping(mapping):
 def build_email(config, item, group_size=1, now=None):
     """One pending request as a plain-text email. Pure; no secrets in,
     no secrets out (the item comes from GET /actions, which has none)."""
-    report = item.get("report") or {}
+    if not isinstance(item, dict):
+        item = {}
+    report = item.get("report")
+    if not isinstance(report, dict):
+        report = {}
     action = clean_text(item.get("action") or report.get("action")
                         or "delete_rows", 40)
     table = clean_text(report.get("table") or "?", 40)
@@ -243,24 +266,27 @@ def build_email(config, item, group_size=1, now=None):
         lines.append(f"Filter: {_fmt_mapping(report.get('filter'))}")
         lines.append(f"Set: {_fmt_mapping(report.get('set'))}")
         lines.append(
-            f"What changes: {report.get('rows_matched', '?')} matched, "
-            f"{report.get('rows_changed', '?')} changed "
-            f"({report.get('rows_before', '?')} rows before, "
-            f"{report.get('rows_after', '?')} after)")
+            f"What changes: {clean_text(report.get('rows_matched', '?'), 20)} matched, "
+            f"{clean_text(report.get('rows_changed', '?'), 20)} changed "
+            f"({clean_text(report.get('rows_before', '?'), 20)} rows before, "
+            f"{clean_text(report.get('rows_after', '?'), 20)} after)")
     else:
         lines.append(f"Filter: {clean_text(item.get('sql'), 200) or 'none'}")
         lines.append(
-            f"What changes: deletes {report.get('rows_deleted', '?')} rows "
-            f"({report.get('rows_before', '?')} -> "
-            f"{report.get('rows_after', '?')} in {table})")
+            f"What changes: deletes {clean_text(report.get('rows_deleted', '?'), 20)} rows "
+            f"({clean_text(report.get('rows_before', '?'), 20)} -> "
+            f"{clean_text(report.get('rows_after', '?'), 20)} in {table})")
     others = []
-    for name, damage in sorted((report.get("tables") or {}).items(),
+    tables = report.get("tables")
+    if not isinstance(tables, dict):
+        tables = {}
+    for name, damage in sorted(tables.items(),
                                key=lambda kv: str(kv[0])):
         if name == report.get("table") or not isinstance(damage, dict):
             continue
-        deleted = damage.get("rows_deleted") or 0
-        changed = damage.get("rows_changed") or 0
-        if deleted or changed:
+        deleted = clean_text(damage.get("rows_deleted") or 0, 20)
+        changed = clean_text(damage.get("rows_changed") or 0, 20)
+        if deleted not in ("", "0") or changed not in ("", "0"):
             others.append(f"{clean_text(name, 40)}: {deleted} deleted, "
                           f"{changed} changed")
     lines.append("Other tables affected: "
@@ -343,7 +369,8 @@ class EmailAlerter:
         self._failures = {}
 
     def poll_once(self):
-        pending = self._gateway.list_pending()
+        pending = [item for item in self._gateway.list_pending()
+                   if isinstance(item, dict)]
         group_sizes = {}
         for item in pending:
             gid = item.get("group_id")
