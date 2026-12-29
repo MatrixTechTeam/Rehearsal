@@ -16,8 +16,6 @@ See what your AI agent will break, before it does
 
 </div>
 
-# Greybox
-
 Greybox is our entry for the virtax holiday hackathon. An AI agent works
 inside a virtax microVM. Before a risky action reaches the real environment,
 a gateway runs it on a fork, reports what changed (for example, rows deleted)
@@ -146,6 +144,42 @@ credentials never enter it.
    log, newest first, with no keys or row data; a tampered log is refused
    rather than served. See the known limits below.
 
+## From clone to demo
+
+Versions: Python 3.12, virtax 0.1.25, PostgreSQL 19 (demo image), React 19;
+gateway Python ranges are pinned in `requirements.txt`.
+
+1. **virtax host.** Install virtax on a Linux host with KVM (see
+   virtax.dev). You need the `vx` CLI signed in: export for your shell
+   `VIRTAX_API` (the host's eth0 IP, no port) and `VIRTAX_API_KEY` from
+   `~/.virtax-state/api-key` — those authenticate `vx`, they are not
+   gateway settings. Machines reach the internet only if the host forwards
+   (the `DOCKER-USER` iptables accept rules used by `fork-test.sh`).
+2. **Python deps.** `pip install -r requirements.txt`.
+3. **Database machine.** Create a network and a PostgreSQL 19 machine
+   (demo only: trust auth), then seed it:
+   `vx network create --name app-net`, `vx disk from-image
+   docker.io/library/postgres:19`, `vx machine create <disk> --name db
+   --memory 512M --net eth0=<network> --env
+   POSTGRES_HOST_AUTH_METHOD=trust`, and
+   `vx machine exec <db> -- psql -U postgres -c "$(cat demo/seed.sql)"`.
+   Its machine id is the initial `DB_ID`.
+4. **Gateway secrets.** In Envi (project `rehearsal`) set `APPROVAL_KEY`,
+   `AGENT_KEY`, `DB_ID` (and optionally `GEMINI_API_KEY`/`GEMINI_MODEL`).
+   Build the screen (`cd web && npm install && npm run build`), then start
+   the gateway with `envi run` as under "How to run it" below. The current
+   database id persists in `DB_FILE` (default `current_db.txt`).
+5. **Agent VM.** Create a second network and a `python:3.12` machine on it
+   with egress none, `GATEWAY_URL=http://10.64.255.200:9000` and
+   `AGENT_KEY` injected from a virtex secret store (`--env-secret`);
+   write `agent/scripted_agent.py` into it with `vx machine fs write`.
+   The gateway is reachable from there only via the `gateway-fwd` host
+   service — see `deploy/README.md` to install it (allowlist = the agent
+   VM's address).
+6. **Demo.** On the host, `bash demo/run-demo.sh`: after you type `RESET`
+   it reseeds the fake tables and runs the scripted agent inside the VM,
+   printing where to approve. Nothing is approved automatically.
+
 ## How to run it
 
 Build the approval screen (React app in `web/`, served by the gateway from
@@ -155,14 +189,21 @@ Build the approval screen (React app in `web/`, served by the gateway from
 cd web && npm install && npm run build
 ```
 
-The gateway needs `DB_ID`, `APPROVAL_KEY`, `AGENT_KEY`, `VIRTAX_API` and
-`VIRTAX_API_KEY` in its environment. Optional: `GEMINI_API_KEY` and
-`GEMINI_MODEL` for the planner, `APPROVAL_TTL_SECONDS` (default 600) and
-`RISK_ROWS` (default 100). The agent and approval keys must differ
-and be at least 8 characters, or the gateway refuses to start. On the virtax
-host, secrets come from Envi (`envi run`, project `rehearsal`) and the virtax
-key stays in `~/.virtax-state/api-key`. Do not put real key values in this
-repo or in shell history you share.
+The gateway itself needs `DB_ID`, `APPROVAL_KEY` and `AGENT_KEY` in its
+environment. Optional: `GEMINI_API_KEY` and `GEMINI_MODEL` (default
+`gemini-2.5-flash`) for the planner, `APPROVAL_TTL_SECONDS` (default 600),
+`RISK_ROWS` (default 100) and `MAX_PENDING` (default 20). `DB_FILE`
+(default `current_db.txt`) holds the current database machine id: it is
+written at startup and whenever a rollback switches databases, and an
+existing `DB_FILE` wins over `DB_ID` on restart so rollbacks survive;
+delete it to fall back to the `DB_ID` machine. The agent and approval
+keys must differ and be at least 8 characters, or the gateway refuses to
+start. On the virtax host, secrets come from Envi (`envi run`, project
+`rehearsal`). `VIRTAX_API`/`VIRTAX_API_KEY` are not gateway settings —
+they authenticate the `vx` CLI subprocess the gateway drives, so export
+them for `vx` in the shell that starts the gateway (the virtax key stays
+in `~/.virtax-state/api-key`). Do not put real key values in this repo
+or in shell history you share.
 
 ```bash
 envi run -- python3 -m uvicorn gateway:app --host 127.0.0.1 --port 9000
@@ -208,7 +249,8 @@ is not covered by those tests.
   a virtax secret store) and cannot approve: approve/reject/rollback with
   the agent key return 401. The gateway still trusts whoever holds each
   key, there are no per-user accounts, and no rate limiting on submissions
-  or key attempts (planning calls are rate limited).
+  or key attempts (planning calls are rate limited to 10/minute, and
+  pending approvals are capped at `MAX_PENDING`, default 20).
 - **One narrow action.** Only `delete_rows` on `orders` or `customers`,
   filtered by equality on `status` with a short alphanumeric value. No other
   tables, columns, operators or action types. That narrowness is what makes
@@ -242,10 +284,11 @@ is not covered by those tests.
   rehearsed again. The fingerprint check is a row count plus an MD5-based
   hash of the rows, computed in SQL; it detects change, it is not a
   signature.
-- **Attack results.** The attack tests currently show 12 of 13 attacks
+- **Attack results.** The attack tests currently show 13 of 14 attacks
   stopped: approving with the agent key, reusing an approval, approving
   after expiry, reading history with the agent key or from a tampered
-  audit log, an empty filter, an injected filter, a disallowed table, and
-  editing, forging or truncating `audit.log` alone. The 1 not stopped is
-  rewriting both `audit.log` and `audit.log.head` consistently. See `attacks/README.md`
+  audit log, laundering a forged entry through a normal event, an empty
+  filter, an injected filter, a disallowed table, and editing, forging or
+  truncating `audit.log` alone. The 1 not stopped is rewriting both
+  `audit.log` and `audit.log.head` consistently. See `attacks/README.md`
   for the evidence.

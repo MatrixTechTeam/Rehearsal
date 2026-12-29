@@ -78,7 +78,7 @@ Show: the attack summary from `attacks/README.md` or the test output.
 
 Say: "Greybox is in development. The agent in this demo is scripted, and
 neither it nor the LLM agent can approve anything itself. Our attack tests show
-the approval boundary stops the agent key, approval reuse, empty and
+13 of 14 attacks stopped: the approval boundary stops the agent key, approval reuse, empty and
 injected filters, and disallowed tables, and that editing the audit log is
 detected at startup. They also show one honest limit: rewriting the audit
 log and its head file together consistently gets through."
