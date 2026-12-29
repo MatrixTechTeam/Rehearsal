@@ -1,3 +1,21 @@
+<div align="center">
+
+<img src="docs/logo.svg" alt="Greybox logo" width="96">
+
+# Greybox
+
+See what your AI agent will break, before it does
+
+![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-009688?logo=fastapi&logoColor=white)
+![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-4169E1?logo=postgresql&logoColor=white)
+![virtax](https://img.shields.io/badge/virtax-0.1.25-555555)
+![Gemini](https://img.shields.io/badge/Gemini-8E75B2?logo=googlegemini&logoColor=white)
+[![MIT](https://img.shields.io/badge/License-MIT-green)](LICENSE)
+
+</div>
+
 # Greybox
 
 Greybox is our entry for the virtax holiday hackathon. An AI agent works
