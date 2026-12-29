@@ -40,6 +40,11 @@ python attacks/test_attacks.py
 | Read `GET /history` with the agent key | **Stopped** | 401; history is approval key only |
 | Read `GET /history` from a tampered audit log | **Stopped** | 500, no unverified events served |
 | Launder a forged `audit.log` entry through a normal event | **Stopped** | Append a correctly chained forged `applied` entry, then reject/approve/submit: all denied 500, nothing applied or written, head byte-identical, forged entry in neither history nor rollback registry |
+| `update_rows` injection, mass update, disallowed column/value/table, no-op, raw-SQL field | **Stopped** | 400 for all; nothing rehearsed or pending |
+| Approve an update with the agent key | **Stopped** | 401, update stays pending, rows unchanged |
+| Reuse an update approval | **Stopped** | First approve applies once, second returns 404 |
+| Approve an update after expiry | **Stopped** | 410 after TTL, nothing applied |
+| Approve an update on a tampered `audit.log` | **Stopped** | 500 denied, nothing applied or written, request stays pending |
 | Rewrite `audit.log` and `audit.log.head` consistently | **Not stopped** | Known limit: recomputing the chain and the head gets through; the forged entry joins the rollback registry and rolling it back succeeds. The approval key is still required for the rollback call itself |
 
 Boundary note: no API route edits `audit.log`. The audit attacks need write

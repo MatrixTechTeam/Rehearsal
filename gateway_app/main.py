@@ -10,7 +10,7 @@ from fastapi import Body, FastAPI, Header, HTTPException
 from fastapi.staticfiles import StaticFiles
 
 from . import config, planner
-from .actions import build_delete, capture, do_rollback, rehearse
+from .actions import build_action, capture, do_rollback, rehearse
 from .audit import AuditError, load_applied, log, verify as verify_audit
 from .vxclient import fingerprint_sql, sql
 
@@ -98,19 +98,23 @@ def _prune_expired():
 
 def risk_of(report):
     """'high' if hidden damage, or any table loses at least RISK_ROWS rows,
-    or at least half its rows. Computed from the stored rehearsal report;
-    listing never re-runs a rehearsal. A table that started empty, or that
-    gains rows, cannot trigger the loss rules."""
+    or at least half its rows. For update_rows, rows changed count toward
+    the same thresholds as rows deleted. Computed from the stored
+    rehearsal report; listing never re-runs a rehearsal. A table that
+    started empty, or that gains rows, cannot trigger the loss rules."""
     if report.get("hidden_damage"):
         return "high"
+    is_update = report.get("action") == "update_rows"
     for damage in (report.get("tables") or {}).values():
         before = damage.get("rows_before") or 0
-        deleted = damage.get("rows_deleted") or 0
-        if deleted <= 0:
+        affected = damage.get("rows_deleted") or 0
+        if is_update:
+            affected += damage.get("rows_changed") or 0
+        if affected <= 0:
             continue
-        if deleted >= config.RISK_ROWS:
+        if affected >= config.RISK_ROWS:
             return "high"
-        if before > 0 and deleted * 2 >= before:
+        if before > 0 and affected * 2 >= before:
             return "high"
     return "normal"
 
@@ -121,7 +125,8 @@ def list_actions(x_approval_key: str = Header(None)):
     with config.lock:
         _prune_expired()
         at = config.now()
-        return [{"id": rid, "sql": q["sql"], "reason": q["reason"], "report": q["report"],
+        return [{"id": rid, "action": q.get("action", "delete_rows"),
+                 "sql": q["sql"], "reason": q["reason"], "report": q["report"],
                  "expires_at": q["created_at"] + config.APPROVAL_TTL_SECONDS,
                  "expires_in": max(0, math.ceil(
                      q["created_at"] + config.APPROVAL_TTL_SECONDS - at)),
@@ -172,6 +177,13 @@ def history(limit: int = HISTORY_LIMIT_DEFAULT,
                 event["table"] = report["table"]
             if "rows_deleted" in report:
                 event["rows_deleted"] = report["rows_deleted"]
+            if report.get("action"):
+                event["action"] = report["action"]
+            if "rows_changed" in report:
+                event["rows_changed"] = report["rows_changed"]
+            if report.get("set"):
+                # Allowlisted column/enum value only; no row data.
+                event["set"] = report["set"]
             if "hidden_damage" in report:
                 event["hidden_damage"] = report["hidden_damage"]
             if entry.get("sql"):
@@ -187,7 +199,7 @@ def history(limit: int = HISTORY_LIMIT_DEFAULT,
 @app.post("/actions")
 def create_action(body: dict = Body(...), x_agent_key: str = Header(None)):
     check_key(x_agent_key, config.AGENT_KEY)
-    table, delete = build_delete(body)
+    kind, table, statement, meta = build_action(body)
     with config.lock:
         _prune_expired()
         if len(config.pending) >= config.MAX_PENDING:
@@ -196,26 +208,51 @@ def create_action(body: dict = Body(...), x_agent_key: str = Header(None)):
                      "a human must approve or reject some first")
         _verify_audit_or_deny()   # before any fork is created
         rid = _new_request_id()
+        matched = None
+        if kind == "update_rows":
+            matched = next(iter(meta["filter"].items()))
         try:
-            states, damage, before, after = rehearse(rid, table, delete)
+            states, damage, before, after, matched_count = rehearse(
+                rid, table, statement, matched=matched)
         except AuditError:
             raise _audit_denied()
         except Exception as e:
-            _log_best_effort("rehearsal_failed", request=rid, sql=delete, error=str(e))
+            _log_best_effort("rehearsal_failed", request=rid, sql=statement, error=str(e))
             raise HTTPException(500, "rehearsal failed, action denied")
-        report = {"table": table, "rows_before": before, "rows_after": after,
-                  "rows_deleted": before - after, "tables": damage,
-                  "hidden_damage": any(t != table and (d["rows_deleted"] or d["rows_changed"])
-                                       for t, d in damage.items())}
-        config.pending[rid] = {"table": table, "sql": delete, "state": states, "tables": list(damage),
+        if kind == "update_rows":
+            target = damage[table]
+            # Hidden damage for an update: anything beyond the matched rows
+            # changing in the target table (extra rows changed, rows deleted
+            # or inserted, matched rows not all changed), or any change in
+            # another table (trigger/cascade side effects).
+            hidden = (after != before or target["rows_deleted"] > 0
+                      or target["rows_changed"] != matched_count
+                      or any(t != table and (d["rows_deleted"] or d["rows_changed"])
+                             for t, d in damage.items()))
+            report = {"action": kind, "table": table, "filter": meta["filter"],
+                      "set": meta["set"], "rows_before": before, "rows_after": after,
+                      "rows_matched": matched_count,
+                      "rows_changed": target["rows_changed"],
+                      "rows_deleted": target["rows_deleted"],
+                      "rows_changed_total": sum(d["rows_changed"] + d["rows_deleted"]
+                                                for d in damage.values()),
+                      "tables": damage, "hidden_damage": hidden}
+        else:
+            report = {"table": table, "rows_before": before, "rows_after": after,
+                      "rows_deleted": before - after, "tables": damage,
+                      "hidden_damage": any(t != table and (d["rows_deleted"] or d["rows_changed"])
+                                           for t, d in damage.items())}
+        config.pending[rid] = {"action": kind, "table": table, "sql": statement,
+                               "state": states, "tables": list(damage),
                                "report": report, "reason": str(body.get("reason", ""))[:200],
                                "created_at": config.now()}
         try:
-            log("rehearsed", request=rid, sql=delete, report=report)
+            log("rehearsed", request=rid, sql=statement, report=report)
         except AuditError:
             config.pending.pop(rid, None)   # denied: no pending entry left
             raise _audit_denied()
-    return {"id": rid, "sql": delete, "report": report, "status": "waiting for approval"}
+    return {"id": rid, "action": kind, "sql": statement, "report": report,
+            "status": "waiting for approval"}
 
 
 @app.post("/actions/{rid}/approve")
@@ -232,7 +269,7 @@ def approve(rid: str, x_approval_key: str = Header(None)):
         req = config.pending.pop(rid)  # an approval can be used only once
         try:
             point, disk = capture(f"restore-{rid}")
-            # Lock EVERY rehearsed table, stop if any changed since rehearsal, then delete.
+            # Lock EVERY rehearsed table, stop if any changed since rehearsal, then apply.
             locks = " ".join(f'lock table "{t}" in exclusive mode;' for t in req["tables"])
             checks = " and ".join(f"({fingerprint_sql(t)}) = '{req['state'][t]}'" for t in req["tables"])
             sql(config.DB_ID, f"begin; {locks} "
@@ -241,9 +278,10 @@ def approve(rid: str, x_approval_key: str = Header(None)):
         except Exception as e:
             _log_best_effort("apply_failed", request=rid, error=str(e))
             raise HTTPException(409, "not applied (data changed or a step failed), rehearse again")
-        # The delete has committed. Keep the in-memory rollback entry
+        # The action has committed. Keep the in-memory rollback entry
         # whatever happens to the audit write next.
-        config.applied[rid] = {"table": req["table"], "sql": req["sql"], "report": req["report"],
+        config.applied[rid] = {"action": req.get("action", "delete_rows"),
+                               "table": req["table"], "sql": req["sql"], "report": req["report"],
                                "restore_point": point, "restore_disk": disk, "states": req["state"],
                                "tables": req["tables"],
                                "rows_before": req["report"]["rows_before"]}
@@ -254,7 +292,8 @@ def approve(rid: str, x_approval_key: str = Header(None)):
             raise HTTPException(500, {
                 "status": "applied",
                 "audit_logged": False,
-                "message": ("the delete was applied and committed, but the "
+                "message": (f"the {'update' if req.get('action') == 'update_rows' else 'delete'} "
+                            "was applied and committed, but the "
                             "audit log write failed; rollback is available "
                             "from this process, inspect audit.log and "
                             "audit.log.head before restarting"),

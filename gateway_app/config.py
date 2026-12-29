@@ -54,7 +54,9 @@ DB_FILE = _resolve_db_file(os.environ.get("DB_FILE"))
 if APPROVAL_KEY == AGENT_KEY or min(len(APPROVAL_KEY), len(AGENT_KEY)) < 8:
     raise SystemExit("AGENT_KEY and APPROVAL_KEY must differ and be at least 8 characters")
 ALLOWED = {"orders": {"status"}, "customers": {"status"}}  # table -> columns that may be filtered
-# table -> column -> values the model may propose in planning (demo/seed.sql + tests).
+SETTABLE = {"orders": {"status"}, "customers": {"status"}}  # table -> columns update_rows may set
+# table -> column -> values the model may propose in planning, and the only
+# filter/set values update_rows accepts (demo/seed.sql + tests).
 # customers: seed has inactive/closed. orders: seed has open; tests/fork-test use real/test.
 ALLOWED_VALUES = {"customers": {"status": {"inactive", "closed"}},
                   "orders": {"status": {"open", "real", "test"}}}

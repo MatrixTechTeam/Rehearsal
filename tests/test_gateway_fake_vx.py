@@ -67,6 +67,19 @@ class Fake:
         else:
             raise AssertionError(f"unhandled delete: {q}")
 
+    def apply_update(self, tables, q):
+        m = re.search(r"update (\w+) set status\s*=\s*'([^']+)' where status\s*=\s*'([^']+)'", q)
+        table, new, old = m.group(1), m.group(2), m.group(3)
+        for r in tables[table]:
+            if r["status"] == old:
+                r["status"] = new
+
+    def apply_statement(self, tables, q):
+        if "update " in q and " set " in q:
+            self.apply_update(tables, q[q.index("update "):])
+        else:
+            self.apply_delete(tables, q[q.index("delete from"):])
+
     def vx(self, *a):
         if a[:2] == ("machine", "exec"):
             mid = a[2]
@@ -115,12 +128,12 @@ class Fake:
                 for t, expected in re.findall(r"from (\w+) t\) = '([^']*)'", q):
                     if self.fp(tables[t]) != expected:
                         raise RuntimeError("vx machine exec failed: state changed")
-                self.apply_delete(tables, q[q.index("delete from"):])
+                self.apply_statement(tables, q)
                 return ""
-            if q.startswith("delete from"):
-                self.apply_delete(tables, q)
+            if q.startswith("delete from") or q.startswith("update "):
+                self.apply_statement(tables, q)
                 return ""
-            m = re.search(r"select count\(\*\)(?: from (?:\"(\w+)\"|(\w+)))?(?: where status='([^']*)')?", q)
+            m = re.search(r"select count\(\*\)(?: from (?:\"(\w+)\"|(\w+)))?(?: where status\s*=\s*'([^']*)')?", q)
             if m:
                 t = m.group(1) or m.group(2) or "orders"
                 rows = tables[t]
