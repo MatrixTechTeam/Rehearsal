@@ -23,6 +23,16 @@ def check(cond, msg):
     assert cond, msg
 
 
+def plain_body(message):
+    part = message.get_body(preferencelist=("plain",))
+    return part.get_content() if part else ""
+
+
+def html_body(message):
+    part = message.get_body(preferencelist=("html",))
+    return part.get_content() if part else ""
+
+
 BASE_ENV = {
     "APPROVAL_KEY": "test-approval-key-local",
     "APPROVAL_PAGE_URL": "http://127.0.0.1:5173/",
@@ -116,10 +126,13 @@ def delete_item(rid="req-1", group_id=None, reason="clean up"):
     }
 
 multi_msg = ea.build_email(multi_cfg, delete_item())
-check(multi_msg["To"] == "one@example.com, two@example.com",
-      "alert is addressed to all approvers")
-check("Any approver may act" in multi_msg.get_content()
-      and "Whoever decides first wins" in multi_msg.get_content(),
+check(multi_msg["To"] == "one@example.com",
+      "default alert is addressed to one approver only")
+check(ea.build_email(multi_cfg, delete_item(),
+                     recipient="two@example.com")["To"]
+      == "two@example.com", "alert can be addressed to second approver")
+check("Any approver may act" in plain_body(multi_msg)
+      and "Whoever decides first wins" in plain_body(multi_msg),
       "body says any approver may act, first decision wins")
 
 
@@ -146,32 +159,44 @@ def update_item(rid="req-2", group_id=None):
 
 msg = ea.build_email(cfg, delete_item())
 raw = msg.as_string()
-body = msg.get_content()
-check(msg["Subject"] == "Greybox approval needed: delete_rows on customers "
-      "(high risk)", "subject format")
+body = plain_body(msg)
+check(msg["Subject"] == "Greybox: a request is waiting for your approval",
+      "calm subject format")
+check(msg["From"] == "Greybox <alerts@example.com>"
+      and msg["To"] == "human@example.com"
+      and msg["Date"] and msg["Message-ID"]
+      and msg["Auto-Submitted"] == "auto-generated",
+      "from name, single recipient and delivery headers set")
 for needle in ("Action: delete_rows", "Table: customers",
                "deletes 10 rows", "15 -> 5", "orders: 4000 deleted",
                "Hidden damage: yes", "Risk: high", "Time left: 9m 00s",
                "Expires at:", "UTC", "http://127.0.0.1:5173/",
                "ssh tunnel", "approves nothing"):
     check(needle in body, f"body contains {needle!r}")
-check(msg.get_content_type() == "text/plain", "plain text only")
+check(msg.get_content_type() == "multipart/alternative",
+      "multipart plain plus HTML")
+html_part = html_body(msg)
+for needle in ("greybox", "approval", "Review the request",
+               "customers", "high risk", "http://127.0.0.1:5173/",
+               "ALERT_EMAIL_TO", "ssh tunnel", "#22c55e", "#f59e0b"):
+    check(needle in html_part, f"HTML body contains {needle!r}")
+check("You received this because" in body, "plain footer explains why")
 check("test-approval-key-local" not in raw
       and "test-smtp-password-local" not in raw, "no secret in email")
 
 msg2 = ea.build_email(cfg, update_item())
-body2 = msg2.get_content()
+body2 = plain_body(msg2)
 check("Filter: status = inactive" in body2
       and "Set: status = closed" in body2
       and "10 matched, 10 changed" in body2
       and "Hidden damage: no" in body2, "update body details")
 
 grouped = ea.build_email(cfg, delete_item(group_id="grp-1"), group_size=2)
-check("alternatives" in grouped.get_content()
-      and "Approving one removes the other" in grouped.get_content(),
+check("alternatives" in plain_body(grouped)
+      and "Approving one removes the other" in plain_body(grouped),
       "grouped labelled as alternatives")
 solo = ea.build_email(cfg, delete_item(group_id="grp-1"), group_size=1)
-check("alternatives" not in solo.get_content(),
+check("alternatives" not in plain_body(solo),
       "single group member not labelled grouped")
 
 evil = delete_item(reason="hi\r\nBcc: victim@example.com\x00\x1b[31m "
@@ -183,6 +208,12 @@ check("\r\nBcc:" not in evil_raw and "\x00" not in evil_raw
 check(len(ea.clean_text(evil["reason"], ea.REASON_MAX_CHARS))
       <= ea.REASON_MAX_CHARS + 3, "reason truncated")
 check(evil_msg["Bcc"] is None, "no injected header")
+xss = delete_item(reason="<script>alert(1)</script> \" onmouseover=\"x")
+xss_html = html_body(ea.build_email(cfg, xss))
+check("<script>alert(1)</script>" not in xss_html
+      and "&lt;script&gt;" in xss_html, "reason HTML-escaped in HTML part")
+check("<script>alert(1)</script>" in plain_body(ea.build_email(cfg, xss)),
+      "reason stays readable in plain part")
 
 
 class FakeGateway:
@@ -225,7 +256,7 @@ gateway = FakeGateway([delete_item(group_id="g"), update_item(group_id="g")])
 sender = FakeSender()
 alerter = ea.EmailAlerter(cfg, gateway, sender, clock=lambda: now[0])
 alerter.poll_once()
-check(all("alternatives" in m.get_content() for m in sender.sent),
+check(all("alternatives" in plain_body(m) for m in sender.sent),
       "grouped poll: both emails labelled alternatives")
 
 class DownGateway:
@@ -462,17 +493,17 @@ for expires, label in [(0, "0s"), (59, "59s"), (60, "1m 00s"),
     item = delete_item()
     item["expires_in"] = expires
     item.pop("expires_at", None)
-    body = ea.build_email(cfg, item, now=1798600000).get_content()
+    body = plain_body(ea.build_email(cfg, item, now=1798600000))
     check(f"Time left: {label}" in body, f"expiry {expires!r} shows {label}")
 item = delete_item()
 item["expires_at"] = 999999999999999999
-check("Expires at: unknown" in ea.build_email(cfg, item).get_content(),
+check("Expires at: unknown" in plain_body(ea.build_email(cfg, item)),
       "absurd expires_at does not crash")
 item = delete_item()
 item["expires_at"] = "not-a-time"
 item["expires_in"] = 60
-check("Expires at: 2026" in ea.build_email(
-    cfg, item, now=1798600000).get_content(),
+check("Expires at: 2026" in plain_body(ea.build_email(
+    cfg, item, now=1798600000)),
     "bad expires_at falls back to expires_in deadline")
 
 for payload, label in [
@@ -486,7 +517,7 @@ for payload, label in [
         (None, "None item builds"),
         ("junk", "string item builds")]:
     m = ea.build_email(cfg, payload)
-    check(m.get_content_type() == "text/plain", label)
+    check(m.get_content_type() == "multipart/alternative", label)
 
 item = delete_item()
 item["action"] = "delete_rows\r\nBcc: victim@example.com"
@@ -497,11 +528,11 @@ m = ea.build_email(cfg, item)
 parsed = BytesParser(policy=policy.default).parsebytes(m.as_bytes())
 check(parsed["Bcc"] is None and parsed["X-Evil"] is None,
       "malicious fields inject no headers")
-check("\nBcc:" not in m.get_content(), "malicious counts inject no lines")
+check("\nBcc:" not in plain_body(m), "malicious counts inject no lines")
 check(len(m["Subject"]) < 200, "subject length bounded")
 
 cfg_q = config(APPROVAL_PAGE_URL="https://example.com/approve?tab=queue")
-body_q = ea.build_email(cfg_q, delete_item()).get_content()
+body_q = plain_body(ea.build_email(cfg_q, delete_item()))
 check("https://example.com/approve?tab=queue" in body_q,
       "approval link preserved exactly")
 check("test-approval-key-local" not in body_q
@@ -527,7 +558,7 @@ class SelectiveSender:
         self.fail_ids = {"req-1"}
 
     def send(self, message):
-        if "Request: req-1" in message.get_content() \
+        if "Request: req-1" in plain_body(message) \
                 and "req-1" in self.fail_ids:
             self.fail_ids.discard("req-1")
             raise smtplib.SMTPAuthenticationError(535, b"bad credentials")
@@ -544,6 +575,47 @@ now[0] += 6
 check(alerter.poll_once() == 1 and len(sender.sent) == 2,
       "partial failure: failed request retried once")
 
+
+now = [5500.0]
+sender = FakeSender()
+alerter = ea.EmailAlerter(multi_cfg, FakeGateway([delete_item()]), sender,
+                          clock=lambda: now[0])
+check(alerter.poll_once() == 2 and len(sender.sent) == 2,
+      "separate email sent per approver")
+check([m["To"] for m in sender.sent]
+      == ["one@example.com", "two@example.com"],
+      "each approver email addressed only to that approver")
+check(alerter.poll_once() == 0 and len(sender.sent) == 2,
+      "per-recipient dedupe on repoll")
+
+
+class RecipientFlakySender:
+    def __init__(self):
+        self.sent = []
+        self.failed = False
+
+    def send(self, message):
+        if message["To"] == "two@example.com" and not self.failed:
+            self.failed = True
+            raise OSError("smtp down for one recipient (fake)")
+        self.sent.append(message)
+
+
+now = [5600.0]
+sender = RecipientFlakySender()
+alerter = ea.EmailAlerter(multi_cfg, FakeGateway([delete_item()]), sender,
+                          clock=lambda: now[0])
+check(alerter.poll_once() == 1
+      and [m["To"] for m in sender.sent] == ["one@example.com"],
+      "one recipient failure does not block the other approver")
+check(alerter.poll_once() == 0 and len(sender.sent) == 1,
+      "failed recipient backs off, delivered recipient not resent")
+now[0] += 6
+check(alerter.poll_once() == 1
+      and [m["To"] for m in sender.sent]
+      == ["one@example.com", "two@example.com"],
+      "failed recipient retried alone after backoff")
+
 now = [6000.0]
 sender = FakeSender(fail_times=99)
 alerter = ea.EmailAlerter(cfg, FakeGateway([delete_item()]), sender,
@@ -553,7 +625,7 @@ for _ in range(9):
     before = sender.attempts
     alerter.poll_once()
     check(sender.attempts == before + 1, "backoff attempt happens when due")
-    retry_at = alerter._retry_at["req-1"]
+    retry_at = alerter._retry_at[("req-1", "human@example.com")]
     delays.append(retry_at - now[0])
     now[0] = retry_at - 1
     alerter.poll_once()

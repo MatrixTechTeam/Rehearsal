@@ -1,8 +1,9 @@
 # Email alerts for approval requests
 
 `email_alerts.py` is a separate process, outbound only. It polls the
-gateway on loopback and sends one plain-text email per new pending
-request, with a link to the approval page. The email contains no key
+gateway on loopback and sends a separate email to each approver per
+new pending request, plain text with an HTML version, with a link to
+the approval page. Approvers are never grouped together on one email. The email contains no key
 and approves nothing by itself: the human opens the page, enters the
 approval key there, and approves, rejects or rolls back on the page.
 Open the link on your laptop with the ssh tunnel running.
@@ -20,8 +21,8 @@ address to that list, comma-separated with the other approvers:
 ALERT_EMAIL_TO=you@example.com,teammate@example.com
 ```
 
-Every listed approver gets the same email for each new pending
-request. Any approver may act: whoever approves, rejects or rolls back
+Every listed approver gets their own separate copy for each new
+pending request, addressed only to them. Any approver may act: whoever approves, rejects or rolls back
 first wins, because approval is single-use. A second approver opening
 the link later sees the request already decided, expired or
 superseded. There is one shared approval key, so history shows that a
@@ -80,4 +81,7 @@ retry without flooding duplicates.
   rejecting and rolling back happen only on the approval page, with
   the approval key entered there.
 - The agent's reason is untrusted text: it is stripped of control
-  characters, truncated, and sent as plain text only.
+  characters, truncated, and HTML-escaped in the HTML version.
+- A brand new sending account can land in spam at first. Each approver
+  marking the first alert "not spam" and adding the sending address to
+  contacts trains their mailbox to keep later alerts in the inbox.

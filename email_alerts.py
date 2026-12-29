@@ -1,7 +1,8 @@
 """Greybox email alerts: a separate process, outbound only.
 
-Polls the gateway on loopback (GET /actions, approval key) and sends one
-plain-text email per new pending request. The email only links to the
+Polls the gateway on loopback (GET /actions, approval key) and sends a
+separate email to each approver per new pending request, as plain text
+with an HTML alternative. The email only links to the
 approval page; it contains no key and approves nothing by itself. The
 human opens the page, enters the approval key there, and approves,
 rejects or rolls back on the page.
@@ -9,11 +10,12 @@ rejects or rolls back on the page.
 No listening socket is opened. The gateway and approval page are
 unchanged. Standard library only. Keys and the SMTP password come from
 the environment and are never printed, logged or emailed. The agent's
-reason is untrusted text: control characters are stripped and it is
-truncated before it goes into a plain-text email.
+reason is untrusted text: control characters are stripped, it is
+truncated, and it is HTML-escaped before it goes into an email.
 
 Setup steps: docs/email-alerts.md
 """
+import html
 import json
 import math
 import logging
@@ -27,6 +29,7 @@ import urllib.request
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from email.message import EmailMessage
+from email.utils import formatdate, make_msgid
 from urllib.parse import unquote, urlparse
 
 log = logging.getLogger("greybox.email")
@@ -73,6 +76,7 @@ class Config:
     smtp_password: str
     smtp_from: str
     alert_email_to: str
+    alert_recipients: tuple = ()
     gateway_url: str = DEFAULT_GATEWAY_URL
     poll_seconds: float = 5.0
 
@@ -159,6 +163,7 @@ class Config:
             smtp_password=smtp_password,
             smtp_from=smtp_from,
             alert_email_to=alert_to,
+            alert_recipients=tuple(alert_recipients),
             gateway_url=gateway_url.rstrip("/"),
             poll_seconds=poll,
         )
@@ -248,9 +253,7 @@ def _fmt_mapping(mapping):
     return ", ".join(parts)
 
 
-def build_email(config, item, group_size=1, now=None):
-    """One pending request as a plain-text email. Pure; no secrets in,
-    no secrets out (the item comes from GET /actions, which has none)."""
+def _request_details(config, item, group_size=1, now=None):
     if not isinstance(item, dict):
         item = {}
     report = item.get("report")
@@ -260,36 +263,26 @@ def build_email(config, item, group_size=1, now=None):
                         or "delete_rows", 40)
     table = clean_text(report.get("table") or "?", 40)
     risk = clean_text(item.get("risk") or "normal", 10)
-    subject = (f"Greybox approval needed: {action} on {table} "
-               f"({risk} risk)")
-
-    lines = []
-    if item.get("group_id") and group_size > 1:
-        lines.append("Grouped request: one of a set of alternatives.")
-        lines.append("Approving one removes the other.")
-        lines.append("")
-    lines.append(f"Action: {action}")
-    lines.append(f"Table: {table}")
+    rows = [("Action", action), ("Table", table)]
     if action == "update_rows":
-        lines.append(f"Filter: {_fmt_mapping(report.get('filter'))}")
-        lines.append(f"Set: {_fmt_mapping(report.get('set'))}")
-        lines.append(
-            f"What changes: {clean_text(report.get('rows_matched', '?'), 20)} matched, "
-            f"{clean_text(report.get('rows_changed', '?'), 20)} changed "
-            f"({clean_text(report.get('rows_before', '?'), 20)} rows before, "
-            f"{clean_text(report.get('rows_after', '?'), 20)} after)")
+        rows.append(("Filter", _fmt_mapping(report.get("filter"))))
+        rows.append(("Set", _fmt_mapping(report.get("set"))))
+        rows.append(("What changes",
+                     f"{clean_text(report.get('rows_matched', '?'), 20)} matched, "
+                     f"{clean_text(report.get('rows_changed', '?'), 20)} changed "
+                     f"({clean_text(report.get('rows_before', '?'), 20)} rows before, "
+                     f"{clean_text(report.get('rows_after', '?'), 20)} after)"))
     else:
-        lines.append(f"Filter: {clean_text(item.get('sql'), 200) or 'none'}")
-        lines.append(
-            f"What changes: deletes {clean_text(report.get('rows_deleted', '?'), 20)} rows "
-            f"({clean_text(report.get('rows_before', '?'), 20)} -> "
-            f"{clean_text(report.get('rows_after', '?'), 20)} in {table})")
+        rows.append(("Filter", clean_text(item.get("sql"), 200) or "none"))
+        rows.append(("What changes",
+                     f"deletes {clean_text(report.get('rows_deleted', '?'), 20)} rows "
+                     f"({clean_text(report.get('rows_before', '?'), 20)} -> "
+                     f"{clean_text(report.get('rows_after', '?'), 20)} in {table})"))
     others = []
     tables = report.get("tables")
     if not isinstance(tables, dict):
         tables = {}
-    for name, damage in sorted(tables.items(),
-                               key=lambda kv: str(kv[0])):
+    for name, damage in sorted(tables.items(), key=lambda kv: str(kv[0])):
         if name == report.get("table") or not isinstance(damage, dict):
             continue
         deleted = clean_text(damage.get("rows_deleted") or 0, 20)
@@ -297,18 +290,29 @@ def build_email(config, item, group_size=1, now=None):
         if deleted not in ("", "0") or changed not in ("", "0"):
             others.append(f"{clean_text(name, 40)}: {deleted} deleted, "
                           f"{changed} changed")
-    lines.append("Other tables affected: "
-                 + ("; ".join(others) if others else "no change"))
-    lines.append("Hidden damage: "
-                 + ("yes, changes beyond the named table/rows"
-                    if report.get("hidden_damage") else "no"))
-    lines.append(f"Risk: {risk}")
-    lines.append(f"Time left: {_fmt_time_left(item.get('expires_in'))}")
-    lines.append(f"Expires at: {_fmt_deadline(item, now=now)}")
+    rows.append(("Other tables affected",
+                 "; ".join(others) if others else "no change"))
+    rows.append(("Hidden damage",
+                 "yes, changes beyond the named table/rows"
+                 if report.get("hidden_damage") else "no"))
+    rows.append(("Risk", risk))
+    rows.append(("Time left", _fmt_time_left(item.get("expires_in"))))
+    rows.append(("Expires at", _fmt_deadline(item, now=now)))
     reason = clean_text(item.get("reason"), REASON_MAX_CHARS)
     if reason:
-        lines.append(f"Agent reason (untrusted): {reason}")
-    lines.append(f"Request: {clean_text(item.get('id'), 60)}")
+        rows.append(("Agent reason (untrusted)", reason))
+    rows.append(("Request", clean_text(item.get("id"), 60)))
+    grouped = bool(item.get("group_id")) and group_size > 1
+    return action, table, risk, rows, grouped
+
+
+def _plain_body(config, rows, grouped):
+    lines = ["A Greybox request is waiting for your approval.", ""]
+    if grouped:
+        lines.append("Grouped request: one of a set of alternatives.")
+        lines.append("Approving one removes the other.")
+        lines.append("")
+    lines.extend(f"{label}: {value}" for label, value in rows)
     lines.append("")
     lines.append("Any approver may act. Whoever decides first wins; "
                  "approval is single-use, so a later approver will see "
@@ -318,12 +322,109 @@ def build_email(config, item, group_size=1, now=None):
     lines.append(config.approval_page_url)
     lines.append("Open on your laptop with the ssh tunnel running. "
                  "This link contains no key and approves nothing by itself.")
+    lines.append("")
+    lines.append("You received this because your email is listed as a "
+                 "Greybox approver in ALERT_EMAIL_TO.")
+    return "\n".join(lines) + "\n"
 
+
+def _html_body(config, table, risk, rows, grouped):
+    esc = html.escape
+    url = esc(config.approval_page_url, quote=True)
+    high = risk.lower() == "high"
+    badge_bg = "#f59e0b" if high else "#22c55e"
+    badge_text = f"{risk} risk" if risk else "risk"
+    grouped_html = ""
+    if grouped:
+        grouped_html = (
+            '<p style="margin:0 0 16px;color:#fbbf24;font-size:14px;'
+            'line-height:1.5">Grouped request: one of a set of '
+            'alternatives. Approving one removes the other.</p>')
+    detail_rows = "".join(
+        '<tr>'
+        f'<td style="padding:10px 14px;border-top:1px solid #2a2e33;'
+        f'color:#9ca3af;font-size:13px;white-space:nowrap;'
+        f'vertical-align:top">{esc(label)}</td>'
+        f'<td style="padding:10px 14px;border-top:1px solid #2a2e33;'
+        f'color:#f3f4f6;font-size:14px;line-height:1.5;'
+        f'word-break:break-word">{esc(value)}</td>'
+        '</tr>'
+        for label, value in rows)
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Greybox approval request</title></head>
+<body style="margin:0;padding:32px 16px;background:#0b0d0f;
+font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif">
+<div style="max-width:560px;margin:0 auto">
+<div style="margin:0 0 18px">
+<span style="display:inline-block;width:7px;height:22px;background:#404040;border-radius:2px;vertical-align:middle"></span>
+<span style="display:inline-block;width:7px;height:22px;background:#8a8a8a;border-radius:2px;vertical-align:middle;margin-left:3px"></span>
+<span style="display:inline-block;width:7px;height:22px;background:#ffffff;border-radius:2px;vertical-align:middle;margin-left:3px"></span>
+<span style="color:#f9fafb;font-size:20px;font-weight:700;vertical-align:middle;margin-left:10px">greybox</span>
+</div>
+<div style="background:#15181c;border:1px solid #2a2e33;border-radius:14px;
+border-top:3px solid #22c55e;padding:28px">
+<h1 style="margin:0 0 10px;color:#f9fafb;font-size:24px;line-height:1.25;
+font-weight:700">A request needs
+<span style="background:#f59e0b;color:#111827;padding:1px 8px;
+border-radius:6px">approval</span></h1>
+<p style="margin:0 0 18px;color:#d1d5db;font-size:15px;line-height:1.6">
+An agent submitted a change to <strong style="color:#ffffff">{esc(table)}</strong>.
+Nothing runs until an approver decides on the approval page.
+<span style="display:inline-block;background:{badge_bg};color:#111827;
+font-size:12px;font-weight:700;padding:2px 9px;border-radius:999px;
+margin-left:6px">{esc(badge_text)}</span></p>
+{grouped_html}
+<table role="presentation" cellpadding="0" cellspacing="0" width="100%"
+style="border:1px solid #2a2e33;border-radius:10px;border-collapse:separate;
+overflow:hidden;margin:0 0 22px">{detail_rows}</table>
+<p style="margin:0 0 14px;color:#d1d5db;font-size:14px;line-height:1.6">
+Any approver may act. Whoever decides first wins; approval is
+single-use, so a later approver will see the request already decided,
+expired or superseded.</p>
+<a href="{url}" style="display:inline-block;background:#22c55e;color:#06210f;
+font-size:15px;font-weight:700;text-decoration:none;padding:13px 22px;
+border-radius:9px">Review the request</a>
+<p style="margin:18px 0 0;color:#9ca3af;font-size:13px;line-height:1.6">
+Button not working? Paste this into your browser, on your laptop with
+the ssh tunnel running:<br>
+<a href="{url}" style="color:#4ade80;word-break:break-all">{url}</a></p>
+<p style="margin:12px 0 0;color:#9ca3af;font-size:13px;line-height:1.6">
+Enter the approval key on that page to approve, reject or roll back.
+This email contains no key and approves nothing by itself.</p>
+</div>
+<p style="margin:18px 4px 0;color:#6b7280;font-size:12px;line-height:1.6">
+You received this because your email is listed as a Greybox approver
+in ALERT_EMAIL_TO. Each approver gets their own copy.</p>
+</div>
+</body>
+</html>
+"""
+
+
+def build_email(config, item, group_size=1, now=None, recipient=None):
+    """One pending request as one approver's email: plain text with an
+    HTML alternative. Pure; no secrets in, no secrets out."""
+    action, table, risk, rows, grouped = _request_details(
+        config, item, group_size=group_size, now=now)
+    recipients = config.alert_recipients or tuple(
+        part.strip() for part in config.alert_email_to.split(",")
+        if part.strip())
+    to = recipient or (recipients[0] if recipients else config.alert_email_to)
     message = EmailMessage()
-    message["Subject"] = subject
-    message["From"] = config.smtp_from
-    message["To"] = config.alert_email_to
-    message.set_content("\n".join(lines) + "\n")
+    message["Subject"] = "Greybox: a request is waiting for your approval"
+    message["From"] = f"Greybox <{config.smtp_from}>"
+    message["To"] = to
+    message["Reply-To"] = config.smtp_from
+    message["Date"] = formatdate(localtime=False)
+    domain = config.smtp_from.rsplit("@", 1)[-1]
+    message["Message-ID"] = make_msgid(domain=domain)
+    message["Auto-Submitted"] = "auto-generated"
+    message.set_content(_plain_body(config, rows, grouped))
+    message.add_alternative(
+        _html_body(config, table, risk, rows, grouped), subtype="html")
     return message
 
 
@@ -361,8 +462,10 @@ class SmtpSender:
 class EmailAlerter:
     """Poll once, email each new pending request once.
 
-    A request is marked sent only after SMTP accepts it, so a failure
-    retries later; per-request backoff keeps a broken SMTP server from
+    Each approver gets a separate email, addressed only to them. A
+    request is marked sent per recipient only after SMTP accepts it, so
+    a failure retries that recipient later without resending to the
+    others; per-recipient backoff keeps a broken SMTP server from
     being hammered or flooding duplicates. Restarting the process
     re-sends alerts for still-pending requests (same limit as the
     Discord bot).
@@ -387,32 +490,41 @@ class EmailAlerter:
             gid = item.get("group_id")
             if gid:
                 group_sizes[gid] = group_sizes.get(gid, 0) + 1
+        recipients = self._config.alert_recipients or tuple(
+            part.strip() for part in self._config.alert_email_to.split(",")
+            if part.strip())
         sent = 0
         for item in pending:
             rid = item.get("id")
-            if not rid or rid in self._sent:
+            if not rid:
                 continue
-            if self._retry_at.get(rid, 0) > self._clock():
-                continue
-            message = build_email(
-                self._config, item,
-                group_size=group_sizes.get(item.get("group_id"), 1),
-                now=self._now() if self._now else None)
-            try:
-                self._sender.send(message)
-            except Exception as e:
-                failures = self._failures.get(rid, 0) + 1
-                self._failures[rid] = failures
-                delay = min(300, 5 * (2 ** min(failures - 1, 6)))
-                self._retry_at[rid] = self._clock() + delay
-                log.warning("email alert failed (%s); retry in %ss",
-                            e.__class__.__name__, delay)
-                continue
-            self._sent.add(rid)
-            self._retry_at.pop(rid, None)
-            self._failures.pop(rid, None)
-            sent += 1
-            log.info("email alert sent for request %s", clean_text(rid, 60))
+            for recipient in recipients:
+                key = (rid, recipient.lower())
+                if key in self._sent:
+                    continue
+                if self._retry_at.get(key, 0) > self._clock():
+                    continue
+                message = build_email(
+                    self._config, item,
+                    group_size=group_sizes.get(item.get("group_id"), 1),
+                    now=self._now() if self._now else None,
+                    recipient=recipient)
+                try:
+                    self._sender.send(message)
+                except Exception as e:
+                    failures = self._failures.get(key, 0) + 1
+                    self._failures[key] = failures
+                    delay = min(300, 5 * (2 ** min(failures - 1, 6)))
+                    self._retry_at[key] = self._clock() + delay
+                    log.warning("email alert failed (%s); retry in %ss",
+                                e.__class__.__name__, delay)
+                    continue
+                self._sent.add(key)
+                self._retry_at.pop(key, None)
+                self._failures.pop(key, None)
+                sent += 1
+                log.info("email alert sent for request %s",
+                         clean_text(rid, 60))
         return sent
 
     def run_forever(self, sleep=time.sleep):
