@@ -128,7 +128,7 @@ export default function App() {
   return (
     <div className="mx-auto max-w-[960px] px-6 py-8 max-sm:px-4">
       <header className="relative border-b border-border pb-6">
-        <h1 className="text-[30px] leading-[1.1] font-medium tracking-[-0.03em] max-sm:text-2xl">Rehearsal</h1>
+        <h1 className="text-[30px] leading-[1.1] font-medium tracking-[-0.03em] max-sm:text-2xl">Greybox</h1>
         <p className="mt-2 max-w-[640px] text-muted-foreground">
           Gateway rehearsals, shown before anything touches the real environment.
         </p>

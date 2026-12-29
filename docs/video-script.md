@@ -1,10 +1,11 @@
-# Rehearsal demo script (under 3 minutes)
+# Greybox demo script (under 3 minutes)
 
 Total running time: about 2 minutes 45 seconds. Spoken lines are in quotes.
 Everything shown is current gateway behaviour on the demo data
 (`demo/seed.sql`: 15 customers, 4,000 orders). The agent exists and works:
-a scripted agent inside its own VM (no AI model yet) submits the request
-with the agent key. Do not claim a model did it.
+a scripted agent inside its own VM submits the request with the agent key.
+An LLM agent also exists (`agent/llm_agent.py`), but this demo uses the
+scripted agent: do not claim a model did it.
 
 Before recording: gateway running with the approval screen built, demo data
 loaded, approval key ready to paste (never show the key value on screen),
@@ -17,7 +18,7 @@ Show: title, then the two demo tables and their row counts.
 
 Say: "An AI agent with database access can do damage that looks small from
 the request alone. Delete the inactive customers sounds like housekeeping.
-Rehearsal makes the agent rehearse first, on a fork, so a human sees the
+Greybox makes the agent rehearse first, on a fork, so a human sees the
 full effect before anything real is touched."
 
 ## 0:25-0:55 The risky request
@@ -47,7 +48,7 @@ table.
 Say: "The report says ten customers deleted. That is the part the request
 mentioned. But look at the other tables: four thousand orders deleted too,
 because orders cascade from customers. That is the hidden damage, and
-Rehearsal flags it before a human decides. The real database still has all
+Greybox flags it before a human decides. The real database still has all
 fifteen customers and all four thousand orders. Nothing has been applied."
 
 ## 1:35-1:55 Reject it
@@ -75,8 +76,8 @@ rolled back to the restore point taken at approval time."
 
 Show: the attack summary from `attacks/README.md` or the test output.
 
-Say: "Rehearsal is in development. The agent is scripted for now, with no AI
-model yet, and it cannot approve anything itself. Our attack tests show
+Say: "Greybox is in development. The agent in this demo is scripted, and
+neither it nor the LLM agent can approve anything itself. Our attack tests show
 the approval boundary stops the agent key, approval reuse, empty and
 injected filters, and disallowed tables, and that editing the audit log is
 detected at startup. They also show one honest limit: rewriting the audit

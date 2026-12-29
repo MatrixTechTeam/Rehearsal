@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Rehearsal fork test. Run on the virtax host: bash fork-test.sh
+# Greybox fork test. Run on the virtax host: bash fork-test.sh
 # Builds a Postgres machine, forks it, deletes rows in the fork, checks isolation, cleans up.
 set -euo pipefail
 

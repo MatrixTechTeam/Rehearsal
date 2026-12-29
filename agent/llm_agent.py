@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""LLM Rehearsal agent: plain English in, proposed delete out.
+"""LLM Greybox agent: plain English in, proposed delete out.
 
 This VM has no internet, so the gateway makes the model call: the agent sends
 a task to POST /agent/plan, submits the proposed action through the existing

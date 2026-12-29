@@ -1,4 +1,4 @@
-"""Attack characterization tests for the Rehearsal gateway, using a fake `vx`.
+"""Attack characterization tests for the Greybox gateway, using a fake `vx`.
 
 These tests try to break the approval boundary and report honestly what the
 gateway stops today and what it does not. They do not fix the gateway.

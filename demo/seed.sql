@@ -1,4 +1,4 @@
--- Fake demo data for Rehearsal (synthetic only; resets both tables).
+-- Fake demo data for Greybox (synthetic only; resets both tables).
 -- customers: 10 'inactive' (400 orders each) + 5 'closed' (no orders) = 15 customers, 4,000 orders.
 -- Deleting a customer cascades to its orders.
 drop table if exists orders;

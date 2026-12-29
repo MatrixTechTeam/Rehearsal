@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Scripted Rehearsal agent (no AI model yet).
+"""Scripted Greybox agent (fixed requests, no AI model).
 
 Sends delete-inactive-customers to the gateway with the AGENT key only.
 If the rehearsal report shows hidden damage to other tables, sends the

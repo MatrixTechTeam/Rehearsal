@@ -1,6 +1,6 @@
 @import "tailwindcss";
 
-/* Rehearsal theme — tokens from .hstack/ui/DESIGN.md (graphite-safety-orange, approved 2026-12-27) */
+/* Greybox theme — tokens from .hstack/ui/DESIGN.md (graphite-safety-orange, approved 2026-12-27) */
 :root {
   --background: #18191b;
   --foreground: #eff0f1;

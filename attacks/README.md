@@ -36,6 +36,9 @@ python attacks/test_attacks.py
 | Edit `audit.log`: forge an `applied` entry | **Stopped** | Startup refused: the forged entry does not chain to the previous entry |
 | Edit `audit.log`: forge a correctly chained `applied` entry | **Stopped** | Startup refused: the latest hash does not match `audit.log.head` |
 | Edit `audit.log`: delete the `applied` lines at the end | **Stopped** | Startup refused: tail deletion detected by head-file mismatch |
+| Approve after the approval expiry (`APPROVAL_TTL_SECONDS`) | **Stopped** | 410, nothing applied, expiry logged, request gone from pending |
+| Read `GET /history` with the agent key | **Stopped** | 401; history is approval key only |
+| Read `GET /history` from a tampered audit log | **Stopped** | 500, no unverified events served |
 | Rewrite `audit.log` and `audit.log.head` consistently | **Not stopped** | Known limit: recomputing the chain and the head gets through; the forged entry joins the rollback registry and rolling it back succeeds. The approval key is still required for the rollback call itself |
 
 Boundary note: no API route edits `audit.log`. The audit attacks need write

@@ -1,4 +1,4 @@
-# Design system — Rehearsal approval screen
+# Design system — Greybox approval screen
 
 Written from guides/design-principles/SKILL.md on 2026-12-27; user-named sites: none
 Type pairing: `familjen` (Familjen Grotesk); palette: `graphite-safety-orange`
@@ -19,7 +19,7 @@ Type pairing: `familjen` (Familjen Grotesk); palette: `graphite-safety-orange`
 - **Brand art:** one motif from the material — a 4px safety-orange gate bar on top of pending cards only, echoed once as the header rule. Applied cards lose the bar.
 - **Components:** radius family 8px controls / 12px cards (precise-technical mood); hairline borders on dark, no shadows.
 - **Motion:** hover 150ms; cards fade/slide in once (200ms ease-out) when rendered; nothing loops, no typing effects; all motion off under `prefers-reduced-motion`.
-- **Icons:** Hugeicons (free set), stroke style, stroke-width 1.5, sizes 16 (buttons) and 20 (section/empty states), color `currentColor`. Icons never sole-label an action (buttons keep text labels). Logo: wordmark "Rehearsal" in the display face. `[NEED: logo]`
+- **Icons:** Hugeicons (free set), stroke style, stroke-width 1.5, sizes 16 (buttons) and 20 (section/empty states), color `currentColor`. Icons never sole-label an action (buttons keep text labels). Logo: wordmark "Greybox" in the display face. `[NEED: logo]`
 
 ## Tokens
 

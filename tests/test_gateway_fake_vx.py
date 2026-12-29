@@ -243,7 +243,7 @@ check(isinstance(applied_ev[b_id]["state"], dict) and applied_ev[b_id]["state"][
       and "customers" in applied_ev[b_id]["state"], "audit B saves all-table fingerprints")
 
 root = c.get("/")
-if root.status_code == 200 and "Rehearsal approvals" in root.text:
+if root.status_code == 200 and "Greybox approvals" in root.text:
     bundle = re.search(r'src="(/assets/[^"]+\.js)"', root.text)
     js = c.get(bundle.group(1)).text if bundle else ""
     check("Enter approval key" in js and "Other tables affected" in js,
