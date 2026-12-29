@@ -114,7 +114,9 @@ credentials never enter it.
    `normal`). The approval screen (the React app in `web/`, served by the
    gateway) lists pending requests once the approval key is entered. The
    agent key cannot approve, reject or roll back; the gateway refuses it
-   with 401.
+   with 401. Pending requests are capped at `MAX_PENDING` (default 20);
+   submissions beyond the cap are refused with 429 before any fork is
+   created.
 4. **Approve (approval key).** Approval is single use: the pending request
    is consumed whether the apply succeeds or fails, so it cannot be approved
    twice. Before applying, the gateway captures a restore point, locks every
@@ -142,12 +144,14 @@ credentials never enter it.
    verified log. `GET /history` (approval key only) serves rehearsed,
    approved, rejected, expired and rolled back events from the verified
    log, newest first, with no keys or row data; a tampered log is refused
-   rather than served. See the known limits below.
+   rather than served. Every append re-verifies the chain and head before
+   writing, so a forged entry cannot be laundered by the next ordinary
+   event. See the known limits below.
 
 ## From clone to demo
 
 Versions: Python 3.12, virtax 0.1.25, PostgreSQL 19 (demo image), React 19;
-gateway Python ranges are pinned in `requirements.txt`.
+gateway Python dependency ranges are in `requirements.txt`.
 
 1. **virtax host.** Install virtax on a Linux host with KVM (see
    virtax.dev). You need the `vx` CLI signed in: export for your shell
@@ -166,19 +170,28 @@ gateway Python ranges are pinned in `requirements.txt`.
    Its machine id is the initial `DB_ID`.
 4. **Gateway secrets.** In Envi (project `rehearsal`) set `APPROVAL_KEY`,
    `AGENT_KEY`, `DB_ID` (and optionally `GEMINI_API_KEY`/`GEMINI_MODEL`).
-   Build the screen (`cd web && npm install && npm run build`), then start
+   Build the screen (`cd web && npm ci && npm run build`), then start
    the gateway with `envi run` as under "How to run it" below. The current
    database id persists in `DB_FILE` (default `current_db.txt`).
 5. **Agent VM.** Create a second network and a `python:3.12` machine on it
    with egress none, `GATEWAY_URL=http://10.64.255.200:9000` and
-   `AGENT_KEY` injected from a virtex secret store (`--env-secret`);
-   write `agent/scripted_agent.py` into it with `vx machine fs write`.
+   `AGENT_KEY` injected from a virtax secret store (`--env-secret`);
+   write `agent/scripted_agent.py` (and `agent/llm_agent.py` if you want
+   the Gemini agent) into it with `vx machine fs write`.
    The gateway is reachable from there only via the `gateway-fwd` host
    service — see `deploy/README.md` to install it (allowlist = the agent
    VM's address).
-6. **Demo.** On the host, `bash demo/run-demo.sh`: after you type `RESET`
-   it reseeds the fake tables and runs the scripted agent inside the VM,
-   printing where to approve. Nothing is approved automatically.
+6. **Demo.** On the host, export `APPROVAL_KEY` from your secret store
+   (preflight uses it only to read the pending list; it is never printed
+   or sent to the agent VM), then `bash demo/run-demo.sh`. It checks the
+   gateway, database identity, pending-cap room and the agent script
+   before asking you to type `RESET`, reseeds the fake tables, runs the
+   scripted agent inside the VM, and prints the pending ids, their expiry
+   deadline and the approval-screen steps (SSH tunnel plus
+   `demo/local-proxy.py`). Nothing is approved automatically. This
+   one-command demo is scripted only; the Gemini agent
+   (`agent/llm_agent.py`) is run separately inside the agent VM and
+   needs `GEMINI_API_KEY` set on the gateway.
 
 ## How to run it
 
@@ -186,7 +199,7 @@ Build the approval screen (React app in `web/`, served by the gateway from
 `web/dist`):
 
 ```bash
-cd web && npm install && npm run build
+cd web && npm ci && npm run build
 ```
 
 The gateway itself needs `DB_ID`, `APPROVAL_KEY` and `AGENT_KEY` in its
@@ -225,9 +238,11 @@ Fake-vx gateway tests (no real virtax needed; the screen checks run only if
 python3 -m venv .venv-test
 . .venv-test/bin/activate           # Windows: .venv-test\Scripts\activate
 pip install -r tests/requirements-test.txt
-npm --prefix web install && npm --prefix web run build
+npm --prefix web ci && npm --prefix web run build
 python tests/test_gateway_fake_vx.py
 python tests/test_agent_plan_fake_model.py
+python tests/test_demo_fake_vx.py
+python tests/test_local_proxy.py
 ```
 
 Attack tests, which try to break the approval boundary and report what the
@@ -252,7 +267,7 @@ is not covered by those tests.
   or key attempts (planning calls are rate limited to 10/minute, and
   pending approvals are capped at `MAX_PENDING`, default 20).
 - **One narrow action.** Only `delete_rows` on `orders` or `customers`,
-  filtered by equality on `status` with a short alphanumeric value. No other
+  filtered by equality on `status` with a value of 1 to 50 letters, digits, spaces, underscores or hyphens. No other
   tables, columns, operators or action types. That narrowness is what makes
   the injection and disallowed-table attacks fail, and it also limits what
   the gateway can rehearse.
