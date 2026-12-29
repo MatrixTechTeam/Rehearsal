@@ -4,264 +4,129 @@
 
 # Greybox
 
-See what your AI agent will break, before it does
+**See what your AI agent will break, before it does.**
 
 ![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-009688?logo=fastapi&logoColor=white)
 ![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-4169E1?logo=postgresql&logoColor=white)
 ![virtax](https://img.shields.io/badge/virtax-0.1.25-555555)
-![Gemini](https://img.shields.io/badge/Gemini-8E75B2?logo=googlegemini&logoColor=white)
 [![MIT](https://img.shields.io/badge/License-MIT-green)](LICENSE)
 
 </div>
 
-Greybox is our entry for the virtax holiday hackathon. An AI agent works
-inside a virtax microVM. Before a risky action reaches the real environment,
-a gateway runs it on a fork, reports what changed (for example, rows deleted)
-and waits for a human to approve or reject it.
+Greybox is a safety gate between an AI agent and a real database. The agent
+never gets database credentials. It asks a gateway to make one narrow
+change, the gateway first runs that change on a fork (a copy) of the
+database, and a human reads the measured effect and approves or rejects it.
+Nothing reaches the real database until a human approves.
 
-Status: in development. The gateway, approval screen, a scripted agent and
-an LLM agent are in this repo. `agent/scripted_agent.py` runs inside its own
-virtax VM, holds only the agent key, and submits the
-delete-inactive-customers request described below. `agent/llm_agent.py`
-sends a plain English task to the gateway planner (`POST /agent/plan`,
-agent key only), which asks Gemini for a proposed `delete_rows` action and
-runs nothing; the agent then submits the proposal through the same
-`POST /actions` checks. The gateway still starts without a Gemini key, in
-which case planning returns 503.
+![How Greybox works](docs/greybox-diagram.png)
 
-Team MatrixTechTeam: Gerald (lead), David, Excel.
+## Start here: which path is yours?
 
-## The problem
+| You want to... | Do this | You need |
+| --- | --- | --- |
+| Check the safety claims | Run the tests and attack tests | Python 3.12, Node for the screen build. No virtax host. |
+| See the full demo | Clone to demo, steps 1 to 6 below | A Linux host with KVM and virtax |
+| Just read how it works | The example and the flow below | Nothing |
 
-An agent with database access can do damage that looks small from the
-request alone. "Delete the inactive customers" sounds like housekeeping.
-What the request does not say is what else goes with them: foreign keys,
-cascades and `SET NULL` updates in other tables. By the time a human sees
-the result, the rows are already gone from the real database.
+There is no account to register and no signup. You create two keys yourself
+(an agent key and an approval key, explained below) and keep them in a
+secret store. That is the whole setup identity.
 
-Greybox puts a rehearsal between the agent and the real environment. The
-action runs first on a forked copy, a human sees the full effect, and only
-an approved action is applied for real.
-
-## The hidden damage example
+## The example that explains Greybox
 
 The demo data (`demo/seed.sql`) has 15 customers and 4,000 orders. Ten
-customers are `inactive`, and each of them has 400 orders. Orders reference
-customers with `ON DELETE CASCADE`.
+customers are `inactive`, and each of them has 400 orders. Orders point at
+customers with `ON DELETE CASCADE`, which means deleting a customer also
+deletes that customer's orders.
 
-So "delete customers where status is inactive" deletes:
+So the innocent sounding request "delete the inactive customers" deletes:
 
 - 10 customers (the part the request mentions), and
 - 4,000 orders (the part it does not).
 
-The gateway rehearses that delete on a fork and reports both numbers,
-flagging `hidden_damage` because a table other than the named one changed.
-The fake-vx tests assert exactly this: 10 customers deleted, 4,000 orders
-deleted, `hidden_damage` true, and rejecting the request leaves the real
-database unchanged. The same reporting counts `SET NULL` effects as rows
-changed rather than deleted (also covered by the tests).
-
-## The agent
-
-`agent/scripted_agent.py` (stdlib only) sends "delete inactive customers"
-to the gateway with the agent key, prints the report, and if the report
-shows hidden damage to other tables, sends the safer delete-closed-customers
-request instead. It never approves anything: it holds no approval key and
-the gateway answers approve/reject/rollback calls made with the agent key
-with 401.
-
-The LLM agent (`agent/llm_agent.py`, stdlib only) holds only the agent key
-too and has no approve or rollback path. The model sees only the task and
-the allowed tables, columns and status values: no rows and no keys. Its
-proposal is validated with the same checks as `POST /actions`, and if the
-rehearsal report shows hidden damage the agent gives the model the report
-counts once and submits the safer proposal instead. Planning is rate
-limited, and the Gemini key is sent in a header, never in a URL or log.
-
-The scripted agent runs inside its own virtax machine on its own network
-(`agent-net`,
-egress none), separate from the database network. From there it can reach
-only the gateway, through the `gateway-fwd` host service
-(`10.64.255.200:9000`, see `deploy/`): the forwarder accepts only the agent
-VM's address, so even a fork of the agent machine with egress none gets its
-connection closed and cannot use the gateway. The database, the internet,
-the virtax control API and port 22 on the service address are all
-unreachable from the agent VM in tests. The agent key reaches the VM from a
-virtax secret store; the approval key, the virtax API key and Envi
-credentials never enter it.
+A human approving the request text cannot see the second number. Greybox
+rehearses the delete on a fork, reports both numbers, and flags
+`hidden_damage` because a table the request never named would change.
+Production is still untouched at that point, so rejecting costs nothing.
+The agent can then propose the safer request instead: delete the 5 closed
+customers, who have no orders.
 
 ## How it works
 
-1. **Submit (agent key).** The agent sends `POST /actions` with the agent
-   key. The supported actions are `delete_rows` and `update_rows`, on the
-   `orders` or `customers` table, filtered by equality on the `status`
-   column. `update_rows` sets `status` to one allowlisted value on the
-   matched rows (for example `{"action": "update_rows", "table":
-   "customers", "filter": {"status": "inactive"}, "set": {"status":
-   "closed"}}`); its filter and set values must be allowlisted for that
-   table, and a no-op update is refused. Anything else (another table,
-   another column, an empty or malformed filter, raw SQL) is refused with
-   400 before anything runs. The model planner still proposes only
-   `delete_rows`. The agent can instead send `POST /compare` with exactly
-   two differing actions: each is rehearsed on its own fork, and both are
-   left pending under one shared `group_id` (returned by `GET /actions`;
-   ungrouped requests have `group_id: null`) for a human to choose
-   between. If validation or either rehearsal fails, neither request is
-   kept. A compare counts as two against the pending cap and is refused
-   with 429 before any fork if fewer than two slots remain.
-2. **Rehearse on a fork.** The gateway captures the database machine, copies
-   the disk, starts a fork on its own network with egress disabled, runs the
-   action there, and compares every public table before and after: rows
-   deleted and rows changed per table, including cascades and, for an
-   update, side effects in other tables. If rehearsal
+1. **The agent submits (agent key).** The agent runs in its own virtax
+   microVM with egress none. It holds only the agent key: no database
+   credentials, no route to the database, and no way to approve anything.
+   It can reach only the gateway, through the `gateway-fwd` host service.
+   It submits one of two narrow actions, `delete_rows` or `update_rows`,
+   on the `customers` or `orders` table, filtered by equality on the
+   `status` column. It can also send `POST /compare` with exactly two
+   differing actions, so a human can choose between two rehearsed
+   alternatives. Anything else (another table, another column, an empty
+   or malformed filter, raw SQL) is refused with 400 before anything runs.
+2. **Greybox rehearses on a fork.** The gateway forks the database
+   machine, runs the action on the copy with egress disabled, and compares
+   every public table before and after: rows deleted and rows changed per
+   table, cascades and `SET NULL` effects included. If the rehearsal
    fails, the action is denied. The fork is then removed.
-3. **Wait for a human.** The request sits pending with its report. Pending
-   approvals expire after `APPROVAL_TTL_SECONDS` (default 600): approving
-   an expired request is refused with 410 and applies nothing, and the
-   expiry is written to the audit log. `GET /actions` (approval key only)
-   lists each pending request with `expires_in` (seconds left) and `risk`
-   (`high` if there is hidden damage, or any table loses at least
-   `RISK_ROWS` rows, default 100, or at least half its rows; otherwise
-   `normal`). The approval screen (the React app in `web/`, served by the
-   gateway) lists pending requests once the approval key is entered. The
-   agent key cannot approve, reject or roll back; the gateway refuses it
-   with 401. Pending requests are capped at `MAX_PENDING` (default 20);
-   submissions beyond the cap are refused with 429 before any fork is
-   created.
-4. **Approve (approval key).** Approval is single use: the pending request
-   is consumed whether the apply succeeds or fails, so it cannot be approved
-   twice. Before applying, the gateway captures a restore point, locks every
-   rehearsed table, and checks a fingerprint (row count plus a hash of the
-   rows) of every table against the rehearsed state. If any table changed
-   since rehearsal, the apply is refused with 409 and nothing is deleted;
-   the action must be rehearsed again. Approving one alternative of a
-   compare group removes the other (logged as `superseded`); it cannot
-   then be approved or rejected. A failed approval (stale 409 or expired
-   410) does not remove the sibling.
-5. **Reject (approval key).** The pending request is discarded. Nothing was
-   ever applied, so the real database is untouched. Rejecting one
-   alternative of a compare group leaves the other pending.
-6. **Rollback (approval key).** Only the most recent applied request can be
-   rolled back. The gateway builds a fresh database machine from the
-   restore point taken at approval time, verifies every table's row count
-   and fingerprint against the rehearsed state, and only then switches to
-   it. The old machine is stopped, not deleted. One rollback clears the
-   older rollback entries too.
-7. **Audit log.** Rehearsals, approvals, rejections, rollbacks and failures
-   are appended to `audit.log` as hash-chained JSON lines, and the latest
-   hash is kept in a separate file, `audit.log.head`. At startup the whole
-   chain is verified and the latest hash is checked against the head file
-   before anything in the log is trusted; if an entry was edited, forged
-   or removed, including lines deleted from the end, the gateway refuses
-   to start with a clear message. An existing valid log written before the
-   head file existed still loads, and the head file is backfilled after
-   verification. On restart, the rollback registry is rebuilt from the
-   verified log. `GET /history` (approval key only) serves rehearsed,
-   approved, rejected, expired and rolled back events from the verified
-   log, newest first, with no keys or row data; a tampered log is refused
-   rather than served. Every append re-verifies the chain and head before
-   writing, so a forged entry cannot be laundered by the next ordinary
-   event. See the known limits below.
+3. **A human reads the effect report.** The approval screen lists pending
+   requests with their report, a risk flag (high risk gets an orange
+   badge with a text label; normal risk stays grey), and the time left
+   before the request expires. Requests expire after 600 seconds by
+   default. Approving an expired request returns 410 and applies nothing.
+   The agent key gets 401 on approve, reject and rollback, so the agent
+   can never approve its own request.
+4. **Approve (approval key).** Approval is single use. Before applying,
+   Greybox captures a restore point, locks the rehearsed tables, and
+   checks a fingerprint of every table against the rehearsed state. If
+   anything changed since the rehearsal, it refuses with 409 and the
+   action must be rehearsed again. Approving one alternative of a compare
+   pair removes the other.
+5. **Reject (approval key).** The request is discarded. Production was
+   never changed, so there is nothing to clean up.
+6. **Rollback (approval key).** The most recent applied action can be
+   undone from its restore point. Greybox builds a fresh database machine
+   from the restore point, verifies it against the rehearsed state, and
+   only then switches to it.
+7. **Everything is on record.** Rehearsals, approvals, rejections,
+   expiries, rollbacks and failures are appended to a hash chained audit
+   log (`audit.log` plus a separate head file). Edit, forge or truncate
+   the log and the gateway refuses to start. The History tab on the
+   approval screen reads this log through `GET /history`, approval key
+   only.
 
-## From clone to demo
+Two agents are included. The scripted agent (`agent/scripted_agent.py`)
+sends the delete inactive customers request, sees the hidden damage in the
+report, and proposes the safer delete closed customers request instead.
+The LLM agent (`agent/llm_agent.py`) sends a plain English task to the
+gateway planner, which asks Gemini to propose a `delete_rows` action. The
+model sees no rows and no keys, holds no approval path, and its proposal
+goes through the same checks as any other submission. Without a Gemini
+key the gateway still starts; planning simply returns 503.
 
-Versions: Python 3.12, virtax 0.1.25, PostgreSQL 19 (demo image), React 19;
-gateway Python dependency ranges are in `requirements.txt`.
+## The two keys, in plain words
 
-1. **virtax host.** Install virtax on a Linux host with KVM (see
-   virtax.dev). You need the `vx` CLI signed in: export for your shell
-   `VIRTAX_API` (the host's eth0 IP, no port) and `VIRTAX_API_KEY` from
-   `~/.virtax-state/api-key` — those authenticate `vx`, they are not
-   gateway settings. Machines reach the internet only if the host forwards
-   (the `DOCKER-USER` iptables accept rules used by `fork-test.sh`).
-2. **Python deps.** `pip install -r requirements.txt`.
-3. **Database machine.** Create a network and a PostgreSQL 19 machine
-   (demo only: trust auth), then seed it:
-   `vx network create --name app-net`, `vx disk from-image
-   docker.io/library/postgres:19`, `vx machine create <disk> --name db
-   --memory 512M --net eth0=<network> --env
-   POSTGRES_HOST_AUTH_METHOD=trust`, and
-   `vx machine exec <db> -- psql -U postgres -c "$(cat demo/seed.sql)"`.
-   Its machine id is the initial `DB_ID`.
-4. **Gateway secrets.** In Envi (project `rehearsal`) set `APPROVAL_KEY`,
-   `AGENT_KEY`, `DB_ID` (and optionally `GEMINI_API_KEY`/`GEMINI_MODEL`).
-   Build the screen (`cd web && npm ci && npm run build`), then start
-   the gateway with `envi run` as under "How to run it" below. The current
-   database id persists in `DB_FILE` (default `~/current_db.txt`; see
-   "How to run it" for how relative paths resolve).
-5. **Agent VM.** Create a second network and a `python:3.12` machine on it
-   with egress none, `GATEWAY_URL=http://10.64.255.200:9000` and
-   `AGENT_KEY` injected from a virtax secret store (`--env-secret`);
-   write `agent/scripted_agent.py` (and `agent/llm_agent.py` if you want
-   the Gemini agent) into it with `vx machine fs write`.
-   The gateway is reachable from there only via the `gateway-fwd` host
-   service — see `deploy/README.md` to install it (allowlist = the agent
-   VM's address).
-6. **Demo.** On the host, export `APPROVAL_KEY` from your secret store
-   (preflight uses it only to read the pending list; it is never printed
-   or sent to the agent VM), then `bash demo/run-demo.sh`. It checks the
-   gateway, database identity, pending-cap room and the agent script
-   before asking you to type `RESET`, reseeds the fake tables, runs the
-   scripted agent inside the VM, and prints the pending ids, their expiry
-   deadline and the approval-screen steps (SSH tunnel plus
-   `demo/local-proxy.py`). Nothing is approved automatically. This
-   one-command demo is scripted only; the Gemini agent
-   (`agent/llm_agent.py`) is run separately inside the agent VM and
-   needs `GEMINI_API_KEY` set on the gateway.
+- **Agent key:** given to the agent. It can submit requests and read its
+  own report. It cannot approve, reject, roll back or read history.
+- **Approval key:** kept by the human. It opens the approval screen,
+  approves or rejects, rolls back, and reads history. It never enters the
+  agent VM.
 
-## How to run it
+The keys must be different and at least 8 characters each, or the gateway
+refuses to start. Never commit real key values to this repo.
 
-Build the approval screen (React app in `web/`, served by the gateway from
-`web/dist`):
+## Run the tests first (no virtax host needed)
+
+This is the fastest way to check every claim in this README. The tests use
+a fake virtax, so no real host, network or keys are involved.
 
 ```bash
-cd web && npm ci && npm run build
-```
-
-The gateway itself needs `DB_ID`, `APPROVAL_KEY` and `AGENT_KEY` in its
-environment. Optional: `GEMINI_API_KEY` and `GEMINI_MODEL` (default
-`gemini-2.5-flash`) for the planner, `APPROVAL_TTL_SECONDS` (default 600),
-`RISK_ROWS` (default 100) and `MAX_PENDING` (default 20). `DB_FILE`
-holds the current database machine id: it is written at startup and
-whenever a rollback switches databases, and an existing `DB_FILE` wins
-over `DB_ID` on restart so rollbacks survive; delete it to fall back
-to the `DB_ID` machine. `DB_FILE` resolves independently of the folder
-the gateway starts from: an absolute path (or `~/...`) is used as
-given, and a relative path is anchored at the home directory, so the
-default is `~/current_db.txt`. If no home file exists but the same
-relative path exists in the repo root (the old start-from-repo-root
-location), that file is used instead; a new relative file is created
-under the home directory. `demo/run-demo.sh` applies exactly the same
-resolution, so the demo and the gateway always agree on the file. The agent and approval
-keys must differ and be at least 8 characters, or the gateway refuses to
-start. On the virtax host, secrets come from Envi (`envi run`, project
-`rehearsal`). `VIRTAX_API`/`VIRTAX_API_KEY` are not gateway settings —
-they authenticate the `vx` CLI subprocess the gateway drives, so export
-them for `vx` in the shell that starts the gateway (the virtax key stays
-in `~/.virtax-state/api-key`). Do not put real key values in this repo
-or in shell history you share.
-
-```bash
-envi run -- python3 -m uvicorn gateway:app --host 127.0.0.1 --port 9000
-```
-
-The agent VM reaches this gateway only through the `gateway-fwd` host
-service (`deploy/README.md`); forks and other guests cannot use it.
-
-The gateway also needs the `vx` CLI available, since it drives virtax
-machines through it. `fork-test.sh` is a standalone check of fork isolation
-that runs on the virtax host; it is not part of the gateway.
-
-### Tests
-
-Fake-vx gateway tests (no real virtax needed; the screen checks run only if
-`web/dist` is built):
-
-```bash
+git clone https://github.com/MatrixTechTeam/Rehearsal.git
+cd Rehearsal
 python3 -m venv .venv-test
-. .venv-test/bin/activate           # Windows: .venv-test\Scripts\activate
+. .venv-test/bin/activate
 pip install -r tests/requirements-test.txt
 npm --prefix web ci && npm --prefix web run build
 python tests/test_gateway_fake_vx.py
@@ -270,87 +135,152 @@ python tests/test_demo_fake_vx.py
 python tests/test_local_proxy.py
 python tests/test_update_rows.py
 python tests/test_compare.py
-```
-
-Attack tests, which try to break the approval boundary and report what the
-gateway stops and what it does not (see `attacks/README.md`):
-
-```bash
 python attacks/test_attacks.py
 ```
 
+Expected result: every test passes, and the attack tests report
+**23 of 24 attacks stopped**, with the one that is not stopped labelled
+`NOT STOPPED` (see Known limits). A green run confirms the documented
+behaviour, including that one limit.
+
+## Clone to demo (full run on a virtax host)
+
+Versions: Python 3.12, virtax 0.1.25, PostgreSQL 19 demo image, React 19.
+
+1. **virtax host.** Install virtax on a Linux host with KVM (see
+   virtax.dev). Sign the `vx` CLI in: export `VIRTAX_API` (the host eth0
+   IP, no port) and `VIRTAX_API_KEY` from `~/.virtax-state/api-key` in
+   your shell. Those authenticate `vx`; they are not gateway settings.
+   Machines reach the internet only if the host forwards (the `DOCKER-USER`
+   iptables accept rules used by `fork-test.sh`).
+2. **Python dependencies.**
+
+   ```bash
+   pip install -r requirements.txt
+   ```
+
+3. **Database machine.** Create a network and a PostgreSQL 19 machine
+   (demo only: trust auth), then seed it:
+
+   ```bash
+   vx network create --name app-net
+   vx disk from-image docker.io/library/postgres:19
+   vx machine create <disk> --name db --memory 512M --net eth0=<network> --env POSTGRES_HOST_AUTH_METHOD=trust
+   vx machine exec <db> -- psql -U postgres -c "$(cat demo/seed.sql)"
+   ```
+
+   The database machine id is your initial `DB_ID`.
+4. **Gateway secrets and start.** In Envi (project `rehearsal`) set
+   `APPROVAL_KEY`, `AGENT_KEY` and `DB_ID`. Optionally set
+   `GEMINI_API_KEY` and `GEMINI_MODEL` for the planner. Build the
+   approval screen, then start the gateway:
+
+   ```bash
+   cd web && npm ci && npm run build && cd ..
+   envi run -- python3 -m uvicorn gateway:app --host 127.0.0.1 --port 9000
+   ```
+
+   The current database id persists in `DB_FILE` (default
+   `~/current_db.txt`), so rollbacks survive a gateway restart. Delete
+   that file to fall back to the `DB_ID` machine.
+5. **Agent VM.** Create a second network and a `python:3.12` machine on
+   it with egress none, `GATEWAY_URL=http://10.64.255.200:9000`, and
+   `AGENT_KEY` injected from a virtax secret store (`--env-secret`). Write
+   `agent/scripted_agent.py` into it with `vx machine fs write` (and
+   `agent/llm_agent.py` if you want the Gemini agent). Install the
+   `gateway-fwd` host service from `deploy/README.md`; it accepts only
+   the agent VM address, so forks and other guests cannot use the
+   gateway.
+6. **Run the demo.** On the host, export `APPROVAL_KEY` from your secret
+   store (the demo uses it only to read the pending list during
+   preflight; it is never printed or sent to the agent VM), then:
+
+   ```bash
+   bash demo/run-demo.sh
+   ```
+
+   It checks the gateway, database identity, pending room and the agent
+   script before asking you to type `RESET`. It then reseeds the demo
+   tables, runs the scripted agent inside the VM, and prints the pending
+   request, its expiry deadline, and the approval screen steps. Nothing
+   is approved automatically: you open the screen, enter the approval
+   key, read the report (10 customers, 4,000 orders, `hidden_damage`),
+   and reject it. Then approve the safer delete closed customers request
+   and, if you like, roll it back. The Gemini agent is run separately
+   inside the agent VM and needs `GEMINI_API_KEY` on the gateway.
+
+Optional gateway settings: `APPROVAL_TTL_SECONDS` (default 600),
+`RISK_ROWS` (default 100) and `MAX_PENDING` (default 20).
+
+## Troubleshooting
+
+| Symptom | Likely cause and fix |
+| --- | --- |
+| Gateway refuses to start, keys mentioned | Agent and approval keys must differ and be at least 8 characters. Check the values in Envi. |
+| Gateway refuses to start, audit log mentioned | The log or its head file was edited, forged or truncated, or the process died mid append. Inspect `audit.log` before restarting. Do not delete it to force a start. |
+| Approve returns 410 | The request expired (600 seconds by default). Submit it again so it is rehearsed fresh. |
+| Approve returns 409 | A table changed after the rehearsal, so the report no longer matches reality. Submit again and read the new report. |
+| Submit returns 400 | The action is outside the narrow door: only `delete_rows` and `update_rows` on `customers` or `orders`, filtered by `status`. |
+| Submit returns 429 | The pending cap is full (20 by default), or a compare needs two free slots. Decide or let requests expire first. |
+| Approve returns 401 | That key is the agent key. Approving needs the approval key, entered on the approval screen. |
+| Planning returns 503 | No `GEMINI_API_KEY` on the gateway. The scripted agent and everything else still work. |
+| Demo stops before `RESET` | A preflight check failed and printed why: gateway down, wrong database machine, no pending room, or the agent script missing in the VM. Fix that one thing and rerun. |
+| Approval screen is blank or stale | Rebuild it (`cd web && npm ci && npm run build`) and restart the gateway, which serves `web/dist`. |
+| Pending requests vanished after a restart | Pending requests live in memory by design. Submit them again; applied actions and history survive in the audit log. |
+
+## Attack tests
+
+`attacks/test_attacks.py` tries to break the approval boundary: approving
+with the agent key, reusing an approval, approving after expiry, injected
+or empty filters, disallowed tables, reading history with the agent key,
+editing, forging or truncating the audit log, and the same boundary for
+`update_rows` and `POST /compare`. Current result: **23 of 24 stopped**.
+
+The one not stopped is documented, not hidden: rewriting both `audit.log`
+and `audit.log.head` consistently, which needs write access to both files
+on the gateway host, gets a forged entry into the rollback registry. The
+approval key is still required to call rollback. See `attacks/README.md`
+for the evidence table.
+
 ## Known limits
 
-These are limits of the current code, not a roadmap. Claims here are limited
-to what the code and the fake-vx tests show; behaviour on a real virtax host
-is not covered by those tests.
+These are limits of the current code, stated plainly:
 
-- **Agents cannot approve.** The scripted agent sends fixed requests; the
-  LLM agent's model only proposes a `delete_rows` action through the
-  gateway planner. Both hold only the agent key (injected into the VM from
-  a virtax secret store) and cannot approve: approve/reject/rollback with
-  the agent key return 401. The gateway still trusts whoever holds each
-  key, there are no per-user accounts, and no rate limiting on submissions
-  or key attempts (planning calls are rate limited to 10/minute, and
-  pending approvals are capped at `MAX_PENDING`, default 20).
-- **Two narrow actions.** Only `delete_rows` and `update_rows` on `orders`
-  or `customers`, filtered by equality on `status`. Delete filter values
-  are 1 to 50 letters, digits, spaces, underscores or hyphens; update
-  filter and set values must be allowlisted for the table, and `status` is
-  the only settable column. No other tables, columns, operators or action
-  types, and no raw SQL. That narrowness is what makes the injection and
-  disallowed-table attacks fail, and it also limits what the gateway can
-  rehearse. The model planner still proposes only `delete_rows`, and the
-  approval screen was built for delete reports, so an update's report is
-  shown as returned by the gateway rather than specially rendered, and
-  compare groups are not specially rendered either.
-- **Rewriting both audit files gets through.** Startup verification detects
-  edits, forgeries and deletions in `audit.log` alone, including deleting
-  lines from the end, because the latest hash must match `audit.log.head`.
-  But someone who can rewrite both `audit.log` and `audit.log.head`
-  consistently, recomputing the chain and the head, can still get through:
-  the attack tests show a forged `applied` entry then joins the rollback
-  registry. No API route edits either file; this needs file access to
-  both on the gateway host. The approval key is still required to call
-  rollback. One operational consequence of failing closed: if the process
-  dies after appending to `audit.log` but before updating the head file,
-  the next startup refuses to start, because a lagging head is
-  indistinguishable from a forged appended entry. An operator must inspect
-  the log before restarting.
-- **Pending requests live in memory.** A gateway restart loses requests
-  waiting for approval (they must be submitted and rehearsed again). Applied
-  requests are rebuilt from the verified `audit.log`, subject to the
-  both-files limit above. Pending requests expire after
-  `APPROVAL_TTL_SECONDS` (default 600); an expired approval applies
-  nothing and must be rehearsed again.
-- **One operation at a time.** A single global lock is held through the
-  whole rehearsal (capture, fork, hardening), so one submission blocks
-  approvals, listings and history until its rehearsal finishes. The
-  pending cap (`MAX_PENDING`, default 20) bounds how many requests can
-  wait, not how long the lock is held.
-- **Whole tables are loaded in memory.** Every rehearsal reads every
-  row of every public table into gateway memory to build the damage
-  report, so memory use and latency scale with the total database
-  size, not with the size of the change. A large table can exhaust
-  gateway memory mid-rehearsal.
-- **Rollback is latest only.** Only the most recent applied request can be
-  rolled back, and one rollback clears the older entries. Rollback switches
-  to a new database machine built from the restore point; anything written
-  to the current database after the approved action is not carried over.
-- **Approval applies to the rehearsed state.** If any rehearsed table
-  changed since rehearsal, approval is refused and the action must be
-  rehearsed again. The fingerprint check is a row count plus an MD5-based
-  hash of the rows, computed in SQL; it detects change, it is not a
-  signature.
-- **Attack results.** The attack tests currently show 23 of 24 attacks
-  stopped: approving with the agent key, reusing an approval, approving
-  after expiry, reading history with the agent key or from a tampered
-  audit log, laundering a forged entry through a normal event, an empty
-  filter, an injected filter, a disallowed table, and editing, forging or
-  truncating `audit.log` alone, and the same boundary for `update_rows`
-  (injection, mass update, agent-key approval, reuse, expiry, tampered
-  log), and the same boundary for `POST /compare` (approval-key submit,
-  injected or invalid second alternative, approving a superseded sibling,
-  over-cap compare, tampered log). The 1 not stopped is rewriting both
-  `audit.log` and `audit.log.head` consistently. See `attacks/README.md`
-  for the evidence.
+- **Two narrow actions.** Only `delete_rows` and `update_rows` on
+  `customers` or `orders`, filtered by equality on `status`. No other
+  tables, columns, operators or raw SQL. The planner proposes only
+  `delete_rows`.
+- **Rewriting both audit files gets through**, as described above.
+- **Pending requests live in memory.** A gateway restart loses them;
+  they must be submitted and rehearsed again.
+- **One operation at a time.** A single lock is held through each
+  rehearsal, so one submission blocks approvals, listings and history
+  until it finishes.
+- **Whole tables are loaded in memory** to build each report, so very
+  large tables cost memory and time.
+- **Rollback is latest only**, and it switches to a fresh machine from
+  the restore point; writes made after the approved action are not
+  carried over.
+- **Keys are the identity.** There are no per-user accounts; the gateway
+  trusts whoever holds each key.
+
+## Repository layout
+
+```text
+gateway_app/   Gateway: validation, fork rehearsal, approval, audit log
+agent/         Scripted agent and LLM agent (agent key only)
+web/           Approval screen (React), served by the gateway
+demo/          Seed data and the one command demo
+deploy/        gateway-fwd host service, the agent VM only path in
+attacks/       Attack tests and their evidence table
+tests/         Fake virtax tests, no real host needed
+docs/          Logo and diagram
+landing/       Landing page
+```
+
+## Team
+
+Gerald (lead): server and backend. David: app screen and testing.
+Excel (Zephyr): landing page, approval screen and presentation.
+
+MIT licensed. See `LICENSE` and `SECURITY.md`.
