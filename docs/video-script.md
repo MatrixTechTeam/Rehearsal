@@ -92,7 +92,9 @@ show 10 customers left. Then use Rollback on the latest applied request and
 show 15 customers again.
 
 Say: "This part is scripted, no model involved: fixed requests from a
-script. Its safer request deletes the closed customers. The rehearsal shows
+script. Its safer request deletes the closed customers. Closed accounts are
+not the same as inactive ones, so this is a different, smaller action, and
+the human decides. The rehearsal shows
 five customers and no other table affected, so we approve. Before applying,
 the gateway checks every table still matches the rehearsed state, then
 deletes. And if that was a mistake, the most recent applied request can be
