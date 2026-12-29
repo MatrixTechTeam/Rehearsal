@@ -295,5 +295,28 @@ proc, out, log = run(root, FAKE_AGENT_MODE="fail")
 check(proc.returncode == 3 and "No request IDs" in out,
       "agent failure with no IDs reported, exit code kept")
 
+# DB_FILE resolution agrees with the gateway: ~/current_db.txt is found
+# even with no repo-root file, and wins over a stale repo-root file.
+root = make_root()
+(root / "current_db.txt").unlink()
+(root / "home" / "current_db.txt").write_text("db-1\n")
+proc, out, log = run(root)
+check(proc.returncode == 0 and "database: db-main (db-1)" in out,
+      "~/current_db.txt found by demo")
+root = make_root()
+(root / "current_db.txt").write_text("agent-1-id\n")
+(root / "home" / "current_db.txt").write_text("db-1\n")
+proc, out, log = run(root)
+check(proc.returncode == 0 and "database: db-main (db-1)" in out,
+      "~/current_db.txt wins over stale repo-root file")
+# Relative DB_FILE resolves under HOME in the demo too.
+root = make_root()
+(root / "current_db.txt").unlink()
+(root / "home" / "state").mkdir()
+(root / "home" / "state" / "db.txt").write_text("db-1\n")
+proc, out, log = run(root, DB_FILE="state/db.txt")
+check(proc.returncode == 0 and "database: db-main (db-1)" in out,
+      "relative DB_FILE resolves under HOME in demo")
+
 server.shutdown()
 print(f"ALL DEMO FAKE-VX TESTS PASS ({PASS} checks)")
