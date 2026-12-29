@@ -172,7 +172,8 @@ gateway Python dependency ranges are in `requirements.txt`.
    `AGENT_KEY`, `DB_ID` (and optionally `GEMINI_API_KEY`/`GEMINI_MODEL`).
    Build the screen (`cd web && npm ci && npm run build`), then start
    the gateway with `envi run` as under "How to run it" below. The current
-   database id persists in `DB_FILE` (default `current_db.txt`).
+   database id persists in `DB_FILE` (default `~/current_db.txt`; see
+   "How to run it" for how relative paths resolve).
 5. **Agent VM.** Create a second network and a `python:3.12` machine on it
    with egress none, `GATEWAY_URL=http://10.64.255.200:9000` and
    `AGENT_KEY` injected from a virtax secret store (`--env-secret`);
@@ -206,10 +207,17 @@ The gateway itself needs `DB_ID`, `APPROVAL_KEY` and `AGENT_KEY` in its
 environment. Optional: `GEMINI_API_KEY` and `GEMINI_MODEL` (default
 `gemini-2.5-flash`) for the planner, `APPROVAL_TTL_SECONDS` (default 600),
 `RISK_ROWS` (default 100) and `MAX_PENDING` (default 20). `DB_FILE`
-(default `current_db.txt`) holds the current database machine id: it is
-written at startup and whenever a rollback switches databases, and an
-existing `DB_FILE` wins over `DB_ID` on restart so rollbacks survive;
-delete it to fall back to the `DB_ID` machine. The agent and approval
+holds the current database machine id: it is written at startup and
+whenever a rollback switches databases, and an existing `DB_FILE` wins
+over `DB_ID` on restart so rollbacks survive; delete it to fall back
+to the `DB_ID` machine. `DB_FILE` resolves independently of the folder
+the gateway starts from: an absolute path (or `~/...`) is used as
+given, and a relative path is anchored at the home directory, so the
+default is `~/current_db.txt`. If no home file exists but the same
+relative path exists in the repo root (the old start-from-repo-root
+location), that file is used instead; a new relative file is created
+under the home directory. `demo/run-demo.sh` applies exactly the same
+resolution, so the demo and the gateway always agree on the file. The agent and approval
 keys must differ and be at least 8 characters, or the gateway refuses to
 start. On the virtax host, secrets come from Envi (`envi run`, project
 `rehearsal`). `VIRTAX_API`/`VIRTAX_API_KEY` are not gateway settings —
@@ -290,6 +298,16 @@ is not covered by those tests.
   both-files limit above. Pending requests expire after
   `APPROVAL_TTL_SECONDS` (default 600); an expired approval applies
   nothing and must be rehearsed again.
+- **One operation at a time.** A single global lock is held through the
+  whole rehearsal (capture, fork, hardening), so one submission blocks
+  approvals, listings and history until its rehearsal finishes. The
+  pending cap (`MAX_PENDING`, default 20) bounds how many requests can
+  wait, not how long the lock is held.
+- **Whole tables are loaded in memory.** Every rehearsal reads every
+  row of every public table into gateway memory to build the damage
+  report, so memory use and latency scale with the total database
+  size, not with the size of the change. A large table can exhaust
+  gateway memory mid-rehearsal.
 - **Rollback is latest only.** Only the most recent applied request can be
   rolled back, and one rollback clears the older entries. Rollback switches
   to a new database machine built from the restore point; anything written

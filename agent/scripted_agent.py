@@ -17,6 +17,25 @@ import urllib.error
 import urllib.request
 
 
+submitted_ids = []  # pending ids already submitted, for failure messages
+
+
+def _network_failure(path, exc):
+    reason = getattr(exc, "reason", exc)
+    if isinstance(reason, TimeoutError) or "timed out" in str(reason).lower():
+        what = "timed out"
+    else:
+        what = "unreachable"
+    print(f"gateway {path} {what}: {reason}", file=sys.stderr)
+    print("not retrying the submission: it may have reached the gateway "
+          "and be pending already; check the approval screen before "
+          "submitting again", file=sys.stderr)
+    if submitted_ids:
+        print("already submitted, still pending, NOT approved: "
+              + " ".join(submitted_ids), file=sys.stderr)
+    raise SystemExit(1)
+
+
 def call(path, body):
     req = urllib.request.Request(
         os.environ["GATEWAY_URL"].rstrip("/") + path,
@@ -26,10 +45,18 @@ def call(path, body):
     )
     try:
         with urllib.request.urlopen(req, timeout=120) as r:
-            return json.loads(r.read().decode())
+            resp = json.loads(r.read().decode())
     except urllib.error.HTTPError as e:
         print(f"gateway {path} -> HTTP {e.code}: {e.read().decode(errors='replace')[:500]}", file=sys.stderr)
+        if submitted_ids:
+            print("already submitted, still pending, NOT approved: "
+                  + " ".join(submitted_ids), file=sys.stderr)
         raise SystemExit(1)
+    except (urllib.error.URLError, TimeoutError, OSError) as e:
+        _network_failure(path, e)
+    if isinstance(resp, dict) and resp.get("id"):
+        submitted_ids.append(str(resp["id"]))
+    return resp
 
 
 def main():

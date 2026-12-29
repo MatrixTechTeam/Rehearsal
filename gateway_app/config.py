@@ -6,10 +6,51 @@ import time
 DB_ID = (os.environ.get("DB_ID") or "").strip()
 if not DB_ID:
     raise SystemExit("DB_ID is not set: set DB_ID to the initial database machine id")
+
+
+def _required_key(name, purpose):
+    value = os.environ.get(name) or ""
+    if not value.strip():
+        raise SystemExit(f"{name} is not set: set {name} to {purpose}")
+    return value
+
+
+APPROVAL_KEY = _required_key("APPROVAL_KEY", "the human approval key")
+AGENT_KEY = _required_key("AGENT_KEY", "the agent submit-only key")
+
+_REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def _resolve_db_file(raw):
+    """Resolve DB_FILE independently of the gateway working directory.
+
+    Absolute paths (and ~/...) are used as given. A relative path is
+    anchored at the home directory, so the default current_db.txt is
+    ~/current_db.txt wherever the gateway starts, and an existing
+    ~/current_db.txt on the server is still found. For migration, if
+    no home file exists but the same relative path exists in the repo
+    root (the old start-from-repo-root location), that file is used.
+    A new relative file is created under the home directory.
+    demo/run-demo.sh applies exactly the same resolution.
+    """
+    raw = (raw or "").strip() or "current_db.txt"
+    expanded = os.path.expanduser(raw)
+    if os.path.isabs(expanded):
+        return expanded
+    home = os.path.expanduser("~")
+    if home == "~":  # no home directory known; anchor at the repo root
+        home = _REPO_ROOT
+    home_candidate = os.path.join(home, expanded)
+    if os.path.exists(home_candidate):
+        return home_candidate
+    repo_candidate = os.path.join(_REPO_ROOT, expanded)
+    if os.path.exists(repo_candidate):
+        return repo_candidate
+    return home_candidate
+
+
 # initial database machine, unless DB_FILE says otherwise
-DB_FILE = os.environ.get("DB_FILE", "current_db.txt")  # current DB id, survives restarts (rollback switches it)
-APPROVAL_KEY = os.environ["APPROVAL_KEY"]  # only the human has this
-AGENT_KEY = os.environ["AGENT_KEY"]        # the agent can only submit
+DB_FILE = _resolve_db_file(os.environ.get("DB_FILE"))
 if APPROVAL_KEY == AGENT_KEY or min(len(APPROVAL_KEY), len(AGENT_KEY)) < 8:
     raise SystemExit("AGENT_KEY and APPROVAL_KEY must differ and be at least 8 characters")
 ALLOWED = {"orders": {"status"}, "customers": {"status"}}  # table -> columns that may be filtered
@@ -68,6 +109,9 @@ def _load_db_id():
 
 
 def _save_db_id(machine):
+    parent = os.path.dirname(DB_FILE)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
     tmp = DB_FILE + ".tmp"
     with open(tmp, "w") as f:
         f.write(machine + "\n")

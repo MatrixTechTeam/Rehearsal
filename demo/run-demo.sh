@@ -14,8 +14,9 @@
 # anything and never prints keys.
 #
 # Optional env: DEMO_GATEWAY_URL (default http://127.0.0.1:9000, the
-# gateway as seen from this host), DB_FILE (default current_db.txt,
-# must match the gateway's DB_FILE), MAX_PENDING (default 20),
+# gateway as seen from this host), DB_FILE (default current_db.txt;
+# resolved exactly as the gateway resolves it, see below),
+# MAX_PENDING (default 20),
 # APPROVAL_TTL_SECONDS (default 600, only a fallback for the deadline
 # if the gateway listing cannot be read back).
 set -euo pipefail
@@ -52,7 +53,25 @@ case "$APPROVAL_TTL_SECONDS" in (*[!0-9]*|'') fail "APPROVAL_TTL_SECONDS must be
 [ "$MAX_PENDING" -ge 2 ] || fail "MAX_PENDING must be at least 2 for the demo"
 
 # --- preflight: database and agent identity ---------------------------
-DB_FILE="${DB_FILE:-current_db.txt}"
+# Resolve DB_FILE exactly as gateway_app/config.py does, independent of
+# the working directory: absolute and ~/... as given; a relative path
+# anchored at $HOME (so the default is ~/current_db.txt), falling back
+# to the same relative path in the repo root only when no home file
+# exists (the old start-from-repo-root location).
+DB_FILE_RAW="${DB_FILE:-current_db.txt}"
+case "$DB_FILE_RAW" in
+  "~/"*) DB_FILE="$HOME/${DB_FILE_RAW#~/}" ;;
+  /*) DB_FILE="$DB_FILE_RAW" ;;
+  *)
+    if [ -f "$HOME/$DB_FILE_RAW" ]; then
+      DB_FILE="$HOME/$DB_FILE_RAW"
+    elif [ -f "$ROOT/$DB_FILE_RAW" ]; then
+      DB_FILE="$ROOT/$DB_FILE_RAW"
+    else
+      DB_FILE="$HOME/$DB_FILE_RAW"
+    fi
+    ;;
+esac
 [ -f "$DB_FILE" ] || fail "missing $DB_FILE: cannot tell which machine is the current database"
 DB=$(tr -d '[:space:]' < "$DB_FILE")
 [ -n "$DB" ] || fail "$DB_FILE is empty: cannot tell which machine is the current database"
