@@ -10,6 +10,23 @@ Open the link on your laptop with the ssh tunnel running.
 The gateway and the approval page are unchanged. Standard library
 only, no new dependency, no listening socket.
 
+## Recipients: add every approver
+
+Alerts go only to the addresses in `ALERT_EMAIL_TO`. Anyone using
+Greybox who wants to receive approval emails must add their own email
+address to that list, comma-separated with the other approvers:
+
+```text
+ALERT_EMAIL_TO=you@example.com,teammate@example.com
+```
+
+Every listed approver gets the same email for each new pending
+request. Any approver may act: whoever approves, rejects or rolls back
+first wins, because approval is single-use. A second approver opening
+the link later sees the request already decided, expired or
+superseded. There is one shared approval key, so history shows that a
+request was approved, not which approver approved it.
+
 ## Environment variables
 
 | Variable | Meaning |
@@ -22,7 +39,7 @@ only, no new dependency, no listening socket.
 | `SMTP_USERNAME` | SMTP login, for Gmail the full Gmail address. |
 | `SMTP_PASSWORD` | SMTP password. For Gmail this is an App Password, see below. Never printed or logged. |
 | `SMTP_FROM` | From address on the alert email. |
-| `ALERT_EMAIL_TO` | Where alerts are sent. |
+| `ALERT_EMAIL_TO` | Every approver who should receive alerts, comma-separated. Anyone who wants alerts must add their email here, or they receive nothing. |
 | `EMAIL_POLL_SECONDS` | Optional, default `5`, between 1 and 300. |
 
 Missing or invalid settings refuse startup with a message naming the
