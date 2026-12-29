@@ -259,7 +259,7 @@ root = c.get("/")
 if root.status_code == 200 and "Greybox approvals" in root.text:
     bundle = re.search(r'src="(/assets/[^"]+\.js)"', root.text)
     js = c.get(bundle.group(1)).text if bundle else ""
-    check("Enter approval key" in js and "Other tables affected" in js,
+    check("Enter approval key" in js and "Also affected" in js,
           "bundle has password field + other-tables copy")
 else:
     print("SKIP screen checks: web/dist not built (run: npm --prefix web run build)")
