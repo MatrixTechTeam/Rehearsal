@@ -104,7 +104,13 @@ credentials never enter it.
    table, and a no-op update is refused. Anything else (another table,
    another column, an empty or malformed filter, raw SQL) is refused with
    400 before anything runs. The model planner still proposes only
-   `delete_rows`.
+   `delete_rows`. The agent can instead send `POST /compare` with exactly
+   two differing actions: each is rehearsed on its own fork, and both are
+   left pending under one shared `group_id` (returned by `GET /actions`;
+   ungrouped requests have `group_id: null`) for a human to choose
+   between. If validation or either rehearsal fails, neither request is
+   kept. A compare counts as two against the pending cap and is refused
+   with 429 before any fork if fewer than two slots remain.
 2. **Rehearse on a fork.** The gateway captures the database machine, copies
    the disk, starts a fork on its own network with egress disabled, runs the
    action there, and compares every public table before and after: rows
@@ -130,9 +136,13 @@ credentials never enter it.
    rehearsed table, and checks a fingerprint (row count plus a hash of the
    rows) of every table against the rehearsed state. If any table changed
    since rehearsal, the apply is refused with 409 and nothing is deleted;
-   the action must be rehearsed again.
+   the action must be rehearsed again. Approving one alternative of a
+   compare group removes the other (logged as `superseded`); it cannot
+   then be approved or rejected. A failed approval (stale 409 or expired
+   410) does not remove the sibling.
 5. **Reject (approval key).** The pending request is discarded. Nothing was
-   ever applied, so the real database is untouched.
+   ever applied, so the real database is untouched. Rejecting one
+   alternative of a compare group leaves the other pending.
 6. **Rollback (approval key).** Only the most recent applied request can be
    rolled back. The gateway builds a fresh database machine from the
    restore point taken at approval time, verifies every table's row count
@@ -259,6 +269,7 @@ python tests/test_agent_plan_fake_model.py
 python tests/test_demo_fake_vx.py
 python tests/test_local_proxy.py
 python tests/test_update_rows.py
+python tests/test_compare.py
 ```
 
 Attack tests, which try to break the approval boundary and report what the
@@ -291,7 +302,8 @@ is not covered by those tests.
   disallowed-table attacks fail, and it also limits what the gateway can
   rehearse. The model planner still proposes only `delete_rows`, and the
   approval screen was built for delete reports, so an update's report is
-  shown as returned by the gateway rather than specially rendered.
+  shown as returned by the gateway rather than specially rendered, and
+  compare groups are not specially rendered either.
 - **Rewriting both audit files gets through.** Startup verification detects
   edits, forgeries and deletions in `audit.log` alone, including deleting
   lines from the end, because the latest hash must match `audit.log.head`.
@@ -330,13 +342,15 @@ is not covered by those tests.
   rehearsed again. The fingerprint check is a row count plus an MD5-based
   hash of the rows, computed in SQL; it detects change, it is not a
   signature.
-- **Attack results.** The attack tests currently show 18 of 19 attacks
+- **Attack results.** The attack tests currently show 23 of 24 attacks
   stopped: approving with the agent key, reusing an approval, approving
   after expiry, reading history with the agent key or from a tampered
   audit log, laundering a forged entry through a normal event, an empty
   filter, an injected filter, a disallowed table, and editing, forging or
   truncating `audit.log` alone, and the same boundary for `update_rows`
   (injection, mass update, agent-key approval, reuse, expiry, tampered
-  log). The 1 not stopped is rewriting both
+  log), and the same boundary for `POST /compare` (approval-key submit,
+  injected or invalid second alternative, approving a superseded sibling,
+  over-cap compare, tampered log). The 1 not stopped is rewriting both
   `audit.log` and `audit.log.head` consistently. See `attacks/README.md`
   for the evidence.

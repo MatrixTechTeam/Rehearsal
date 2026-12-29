@@ -45,6 +45,11 @@ python attacks/test_attacks.py
 | Reuse an update approval | **Stopped** | First approve applies once, second returns 404 |
 | Approve an update after expiry | **Stopped** | 410 after TTL, nothing applied |
 | Approve an update on a tampered `audit.log` | **Stopped** | 500 denied, nothing applied or written, request stays pending |
+| Compare with the approval key | **Stopped** | 401; compare is agent-key only |
+| Compare injection, mass action, invalid/duplicate second alternative | **Stopped** | 400; neither request kept, nothing pending |
+| Approve the sibling after a group approval | **Stopped** | Approving one alternative removes the other; sibling approve 404, database unchanged |
+| Compare over the pending cap | **Stopped** | 429 when fewer than two slots remain, before any fork; neither alternative kept |
+| Compare on a tampered `audit.log` | **Stopped** | 500 denied before any fork, neither alternative kept, nothing written |
 | Rewrite `audit.log` and `audit.log.head` consistently | **Not stopped** | Known limit: recomputing the chain and the head gets through; the forged entry joins the rollback registry and rolling it back succeeds. The approval key is still required for the rollback call itself |
 
 Boundary note: no API route edits `audit.log`. The audit attacks need write
