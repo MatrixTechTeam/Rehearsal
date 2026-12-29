@@ -203,10 +203,20 @@ export default function App() {
           <p className="py-2 text-muted-foreground">Nothing waiting.</p>
         ) : (
           <div className="space-y-4">
-            {pending.map((a) => (
+            {pending.map((a) => {
+              const highRisk = a.risk === 'high' || a.report.hidden_damage
+              return (
               <Card key={a.id} className="relative overflow-hidden shadow-none">
-                <span aria-hidden className="absolute inset-x-0 top-0 h-1 bg-accent" />
+                <span
+                  aria-hidden
+                  className={`absolute inset-x-0 top-0 h-1 ${highRisk ? 'bg-accent' : 'bg-neutral-400'}`}
+                />
                 <CardContent className="pt-6">
+                  <div className="mb-3">
+                    <Badge variant="secondary" className={highRisk ? 'text-accent' : 'text-muted-foreground'}>
+                      {highRisk ? 'High risk' : 'Normal risk'}
+                    </Badge>
+                  </div>
                   {effectHead(a)}
                   <p className="mt-4">
                     <span className="text-muted-foreground">Agent says: </span>
@@ -222,7 +232,8 @@ export default function App() {
                   </div>
                 </CardContent>
               </Card>
-            ))}
+              )
+            })}
           </div>
         )}
       </section>
