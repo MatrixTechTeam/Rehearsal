@@ -21,7 +21,7 @@ change, the gateway first runs that change on a fork (a copy) of the
 database, and a human reads the measured effect and approves or rejects it.
 Nothing reaches the real database until a human approves.
 
-![How Greybox works](docs/greybox-diagram.png)
+![How Greybox works](greybox-diagram.png)
 
 ## Start here: which path is yours?
 
