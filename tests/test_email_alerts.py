@@ -176,10 +176,20 @@ for needle in ("Action: delete_rows", "Table: customers",
 check(msg.get_content_type() == "multipart/alternative",
       "multipart plain plus HTML")
 html_part = html_body(msg)
-for needle in ("greybox", "approval", "Review the request",
-               "customers", "high risk", "http://127.0.0.1:5173/",
-               "ALERT_EMAIL_TO", "ssh tunnel", "#22c55e", "#f59e0b"):
+for needle in ("greybox", "An agent task needs", "approval",
+               "Review the request", "Allow the agent to run",
+               "delete_rows on customers", "Agent says:",
+               "What changes:", "Other tables affected:",
+               "Hidden damage:", "Risk: high", "Time left:",
+               "Button not working?", "Approval page", "GitHub",
+               "http://127.0.0.1:5173/", "ALERT_EMAIL_TO",
+               "ssh tunnel", "background:#000000",
+               "border-top:3px solid #ff7a1a",
+               "background:#ff7a1a;color:#000000"):
     check(needle in html_part, f"HTML body contains {needle!r}")
+check("#22c55e" not in html_part and "#f59e0b" not in html_part
+      and "<table" not in html_part,
+      "HTML copy has no green table layout")
 check("You received this because" in body, "plain footer explains why")
 check("test-approval-key-local" not in raw
       and "test-smtp-password-local" not in raw, "no secret in email")

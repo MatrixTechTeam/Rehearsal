@@ -328,81 +328,76 @@ def _plain_body(config, rows, grouped):
     return "\n".join(lines) + "\n"
 
 
-def _html_body(config, table, risk, rows, grouped):
+def _html_body(config, action, table, risk, rows, grouped):
     esc = html.escape
     url = esc(config.approval_page_url, quote=True)
-    high = risk.lower() == "high"
-    badge_bg = "#f59e0b" if high else "#22c55e"
-    badge_text = f"{risk} risk" if risk else "risk"
+    detail = dict(rows)
     grouped_html = ""
     if grouped:
         grouped_html = (
-            '<p style="margin:0 0 16px;color:#fbbf24;font-size:14px;'
-            'line-height:1.5">Grouped request: one of a set of '
+            '<p style="margin:0 0 18px;color:#d4d4d4;font-size:15px;'
+            'line-height:1.65">Grouped request: one of a set of '
             'alternatives. Approving one removes the other.</p>')
-    detail_rows = "".join(
-        '<tr>'
-        f'<td style="padding:10px 14px;border-top:1px solid #2a2e33;'
-        f'color:#9ca3af;font-size:13px;white-space:nowrap;'
-        f'vertical-align:top">{esc(label)}</td>'
-        f'<td style="padding:10px 14px;border-top:1px solid #2a2e33;'
-        f'color:#f3f4f6;font-size:14px;line-height:1.5;'
-        f'word-break:break-word">{esc(value)}</td>'
-        '</tr>'
-        for label, value in rows)
+    reason_html = ""
+    if detail.get("Agent reason (untrusted)"):
+        reason_html = (
+            '<p style="margin:0 0 18px;color:#d4d4d4;font-size:15px;'
+            'line-height:1.65">Agent says: '
+            f'{esc(detail["Agent reason (untrusted)"])}</p>')
+    filter_text = detail.get("Filter") or "none"
+    set_html = ""
+    if detail.get("Set"):
+        set_html = (
+            f' Set: <span style="display:inline-block;border:1px solid '
+            f'#404040;border-radius:4px;background:#171717;padding:1px 7px;'
+            f'font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,'
+            f'monospace;font-size:13px;color:#f5f5f5">'
+            f'{esc(detail["Set"])}</span>.')
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="dark">
 <title>Greybox approval request</title></head>
-<body style="margin:0;padding:32px 16px;background:#0b0d0f;
+<body style="margin:0;padding:40px 16px;background:#000000;
 font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif">
-<div style="max-width:560px;margin:0 auto">
-<div style="margin:0 0 18px">
-<span style="display:inline-block;width:7px;height:22px;background:#404040;border-radius:2px;vertical-align:middle"></span>
-<span style="display:inline-block;width:7px;height:22px;background:#8a8a8a;border-radius:2px;vertical-align:middle;margin-left:3px"></span>
-<span style="display:inline-block;width:7px;height:22px;background:#ffffff;border-radius:2px;vertical-align:middle;margin-left:3px"></span>
-<span style="color:#f9fafb;font-size:20px;font-weight:700;vertical-align:middle;margin-left:10px">greybox</span>
+<div style="max-width:600px;margin:0 auto">
+<div style="margin:0 0 26px">
+<span style="display:inline-block;width:6px;height:18px;background:#404040;vertical-align:middle"></span>
+<span style="display:inline-block;width:6px;height:18px;background:#8a8a8a;vertical-align:middle;margin-left:3px"></span>
+<span style="display:inline-block;width:6px;height:18px;background:#ffffff;vertical-align:middle;margin-left:3px"></span>
+<span style="color:#ffffff;font-size:22px;font-weight:700;letter-spacing:-0.5px;vertical-align:middle;margin-left:9px">greybox</span>
 </div>
-<div style="background:#15181c;border:1px solid #2a2e33;border-radius:14px;
-border-top:3px solid #22c55e;padding:28px">
-<h1 style="margin:0 0 10px;color:#f9fafb;font-size:24px;line-height:1.25;
-font-weight:700">A request needs
-<span style="background:#f59e0b;color:#111827;padding:1px 8px;
-border-radius:6px">approval</span></h1>
-<p style="margin:0 0 18px;color:#d1d5db;font-size:15px;line-height:1.6">
-An agent submitted a change to <strong style="color:#ffffff">{esc(table)}</strong>.
-Nothing runs until an approver decides on the approval page.
-<span style="display:inline-block;background:{badge_bg};color:#111827;
-font-size:12px;font-weight:700;padding:2px 9px;border-radius:999px;
-margin-left:6px">{esc(badge_text)}</span></p>
+<div style="background:#0a0a0a;border:1px solid #2b2b2b;border-top:3px solid #ff7a1a;border-radius:4px;padding:34px 32px 30px">
+<h1 style="margin:0 0 24px;color:#ffffff;font-size:27px;line-height:1.3;font-weight:700;letter-spacing:-0.3px">An agent task needs <span style="background:#ff7a1a;color:#000000;padding:1px 7px">approval</span></h1>
+<p style="margin:0 0 18px;color:#e5e5e5;font-size:15px;line-height:1.65">
+Allow the agent to run <span style="display:inline-block;border:1px solid #404040;border-radius:4px;background:#171717;padding:1px 7px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px;color:#f5f5f5">{esc(action)} on {esc(table)}</span> in <strong style="color:#ffffff">Greybox</strong>?</p>
+{reason_html}
+<p style="margin:0 0 18px;color:#d4d4d4;font-size:15px;line-height:1.65">
+Filter: <span style="display:inline-block;border:1px solid #404040;border-radius:4px;background:#171717;padding:1px 7px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px;color:#f5f5f5">{esc(filter_text)}</span>.{set_html}<br>
+What changes: {esc(detail.get("What changes", "?"))}.<br>
+Other tables affected: {esc(detail.get("Other tables affected", "no change"))}.<br>
+Hidden damage: {esc(detail.get("Hidden damage", "no"))}. Risk: {esc(risk)}.<br>
+Time left: {esc(detail.get("Time left", "unknown"))}. Expires at {esc(detail.get("Expires at", "unknown"))}.<br>
+Request: {esc(detail.get("Request", ""))}</p>
 {grouped_html}
-<table role="presentation" cellpadding="0" cellspacing="0" width="100%"
-style="border:1px solid #2a2e33;border-radius:10px;border-collapse:separate;
-overflow:hidden;margin:0 0 22px">{detail_rows}</table>
-<p style="margin:0 0 14px;color:#d1d5db;font-size:14px;line-height:1.6">
-Any approver may act. Whoever decides first wins; approval is
-single-use, so a later approver will see the request already decided,
-expired or superseded.</p>
-<a href="{url}" style="display:inline-block;background:#22c55e;color:#06210f;
-font-size:15px;font-weight:700;text-decoration:none;padding:13px 22px;
-border-radius:9px">Review the request</a>
-<p style="margin:18px 0 0;color:#9ca3af;font-size:13px;line-height:1.6">
-Button not working? Paste this into your browser, on your laptop with
-the ssh tunnel running:<br>
-<a href="{url}" style="color:#4ade80;word-break:break-all">{url}</a></p>
-<p style="margin:12px 0 0;color:#9ca3af;font-size:13px;line-height:1.6">
-Enter the approval key on that page to approve, reject or roll back.
+<p style="margin:0 0 24px;color:#d4d4d4;font-size:15px;line-height:1.65">
+Any approver may act. Whoever decides first wins; approval is single-use, so a later approver will see the request already decided, expired or superseded. Enter the approval key on the approval page to approve, reject or roll back. If you do not recognize it, reject it.</p>
+<a href="{url}" style="display:inline-block;background:#ff7a1a;color:#000000;font-size:15px;font-weight:700;text-decoration:none;padding:14px 20px;border-radius:4px">&#8250;&nbsp; Review the request</a>
+<p style="margin:26px 0 0;color:#a3a3a3;font-size:13px;line-height:1.65">
+Button not working? Paste this into your browser, on your laptop with the ssh tunnel running:<br>
+<a href="{url}" style="color:#d4d4d4;word-break:break-all">{url}</a></p>
+<p style="margin:14px 0 0;color:#a3a3a3;font-size:13px;line-height:1.65">
 This email contains no key and approves nothing by itself.</p>
 </div>
-<p style="margin:18px 4px 0;color:#6b7280;font-size:12px;line-height:1.6">
-You received this because your email is listed as a Greybox approver
-in ALERT_EMAIL_TO. Each approver gets their own copy.</p>
+<p style="margin:24px 2px 0;color:#737373;font-size:12px;line-height:1.6">
+<a href="{url}" style="color:#a3a3a3;text-decoration:none">Approval page</a> &middot; <a href="https://github.com/MatrixTechTeam/Rehearsal" style="color:#a3a3a3;text-decoration:none">GitHub</a></p>
+<p style="margin:10px 2px 0;color:#737373;font-size:12px;line-height:1.6">
+You received this because your email is listed as a Greybox approver in ALERT_EMAIL_TO. Each approver gets their own copy.</p>
 </div>
 </body>
 </html>
 """
-
 
 def build_email(config, item, group_size=1, now=None, recipient=None):
     """One pending request as one approver's email: plain text with an
@@ -424,7 +419,7 @@ def build_email(config, item, group_size=1, now=None, recipient=None):
     message["Auto-Submitted"] = "auto-generated"
     message.set_content(_plain_body(config, rows, grouped))
     message.add_alternative(
-        _html_body(config, table, risk, rows, grouped), subtype="html")
+        _html_body(config, action, table, risk, rows, grouped), subtype="html")
     return message
 
 
