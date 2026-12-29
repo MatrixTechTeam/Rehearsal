@@ -84,6 +84,19 @@ class Fake:
         else:
             raise AssertionError(f"unhandled delete: {q}")
 
+    def apply_update(self, tables, q):
+        m = re.search(r"update (\w+) set status\s*=\s*'([^']+)' where status\s*=\s*'([^']+)'", q)
+        table, new, old = m.group(1), m.group(2), m.group(3)
+        for r in tables[table]:
+            if r["status"] == old:
+                r["status"] = new
+
+    def apply_statement(self, tables, q):
+        if "update " in q and " set " in q:
+            self.apply_update(tables, q[q.index("update "):])
+        else:
+            self.apply_delete(tables, q[q.index("delete from"):])
+
     def vx(self, *a):
         if a[:2] == ("machine", "exec"):
             mid = a[2]
@@ -128,15 +141,18 @@ class Fake:
                 for t, expected in re.findall(r"from (\w+) t\) = '([^']*)'", q):
                     if self.fp(tables[t]) != expected:
                         raise RuntimeError("vx machine exec failed: state changed")
-                self.apply_delete(tables, q[q.index("delete from"):])
+                self.apply_statement(tables, q)
                 return ""
-            if q.startswith("delete from"):
-                self.apply_delete(tables, q)
+            if q.startswith("delete from") or q.startswith("update "):
+                self.apply_statement(tables, q)
                 return ""
-            m = re.search(r"select count\(\*\)(?: from (?:\"(\w+)\"|(\w+)))?", q)
+            m = re.search(r"select count\(\*\)(?: from (?:\"(\w+)\"|(\w+)))?(?: where status\s*=\s*\'([^\']*)\')?", q)
             if m:
                 t = m.group(1) or m.group(2) or "orders"
-                return str(len(tables[t]))
+                rows = tables[t]
+                if m.group(3):
+                    rows = [r for r in rows if r["status"] == m.group(3)]
+                return str(len(rows))
             raise AssertionError(f"unhandled sql: {q}")
         if a[:2] == ("machine", "capture"):
             mid = a[2]
@@ -530,6 +546,106 @@ record("launder a forged audit entry through a normal event", True,
        "head unchanged, forged entry in neither history nor rollback registry")
 open("audit.log", "w").write(orig9_log)
 open("audit.log.head", "w").write(orig9_head)
+
+
+
+# --- Attack 10: update_rows abuse -------------------------------------------
+# update_rows must hold the same boundary as delete_rows: allowlisted
+# table/column/values only, no raw SQL, agent key cannot approve, approval
+# is single-use, expiry applies, and a tampered audit log denies approval.
+gw, c = scenario("update-abuse", seed())
+def upd(**over):
+    body = {"action": "update_rows", "table": "orders",
+            "filter": {"status": "test"}, "set": {"status": "real"},
+            "reason": "attack 10"}
+    body.update(over)
+    return submit(c, body)
+
+for label, over in [
+    ("injected set value", {"set": {"status": "real'; drop table orders; --"}}),
+    ("injected filter value", {"filter": {"status": "test' OR '1'='1"}}),
+    ("disallowed set column", {"set": {"customer_id": "2"}}),
+    ("disallowed filter column", {"filter": {"customer_id": "2"}}),
+    ("empty filter mass update", {"filter": {}}),
+    ("missing filter mass update", {"filter": None}),
+    ("non-allowlisted set value", {"set": {"status": "shipped"}}),
+    ("non-allowlisted filter value", {"filter": {"status": "shipped"}}),
+    ("no-op update", {"set": {"status": "test"}}),
+    ("raw sql field", {"sql": "update orders set status='real'"}),
+    ("disallowed table", {"table": "users"}),
+]:
+    r = upd(**over)
+    check(r.status_code == 400, f"update {label} refused ({r.status_code}: {r.json()['detail']})")
+check(c.get("/actions", headers=AH).json() == [],
+      "no pending request created by update abuse attempts")
+check(orders_left(gw) == 5, "database unchanged after update abuse (5 orders)")
+record("update_rows injection / mass update / disallowed column or value", True,
+       "400 for injected values, empty/missing filter, non-allowlisted "
+       "column/value/table, no-op and raw-sql field; nothing pending")
+
+r = upd()
+check(r.status_code == 200, f"setup: valid update rehearsed ({r.status_code})")
+urid = r.json()["id"]
+check(r.json()["report"]["rows_matched"] == 2
+      and r.json()["report"]["rows_changed"] == 2,
+      "setup: update report shows 2 matched/changed")
+r = c.post(f"/actions/{urid}/approve", headers=AGENT_AS_APPROVAL)
+check(r.status_code == 401, f"agent key approve update refused ({r.status_code})")
+check([o["status"] for o in fake.machines[gw.DB_ID]["tables"]["orders"]].count("test") == 2,
+      "agent-key approve changed nothing")
+record("approve an update with the agent key", True,
+       "401, update stays pending, rows unchanged")
+
+r = c.post(f"/actions/{urid}/approve", headers=AH)
+check(r.status_code == 200, f"setup: human approval applied update ({r.status_code})")
+check([o["status"] for o in fake.machines[gw.DB_ID]["tables"]["orders"]].count("real") == 5,
+      "update applied once (2 test -> real)")
+r = c.post(f"/actions/{urid}/approve", headers=AH)
+check(r.status_code == 404, f"reuse update approval refused ({r.status_code})")
+record("reuse an update approval", True,
+       "first approve 200, second approve 404, no further change")
+
+gw, c = scenario("update-expiry", seed())
+clock = [2_000_000.0]
+gw.now = lambda: clock[0]
+r = upd()
+check(r.status_code == 200, f"setup: update rehearsed ({r.status_code})")
+urid = r.json()["id"]
+clock[0] += gw.APPROVAL_TTL_SECONDS + 1
+r = c.post(f"/actions/{urid}/approve", headers=AH)
+check(r.status_code == 410, f"approve update after expiry refused ({r.status_code})")
+check([o["status"] for o in fake.machines[gw.DB_ID]["tables"]["orders"]].count("test") == 2,
+      "expired update applied nothing")
+record("approve an update after expiry", True,
+       "410 after TTL, nothing applied")
+
+gw, c = scenario("update-tampered-audit", seed())
+r = upd()
+check(r.status_code == 200, f"setup: update rehearsed ({r.status_code})")
+urid = r.json()["id"]
+orig10_log = open("audit.log").read()
+orig10_head = open("audit.log.head").read()
+entries10 = [json.loads(line) for line in orig10_log.splitlines()]
+forged10 = dict(entries10[-1], request="forged-update", prev=entries10[-1]["hash"])
+forged10.pop("hash")
+forged10["hash"] = hashlib.sha256(
+    json.dumps(forged10, sort_keys=True).encode()).hexdigest()
+with open("audit.log", "a") as f:
+    f.write(json.dumps(forged10) + "\n")
+tampered10_log = open("audit.log").read()
+r = c.post(f"/actions/{urid}/approve", headers=AH)
+check(r.status_code == 500 and "audit log cannot be trusted" in r.json()["detail"],
+      f"approve update on tampered log denied ({r.status_code})")
+check([o["status"] for o in fake.machines[gw.DB_ID]["tables"]["orders"]].count("test") == 2,
+      "tampered-log approve applied nothing")
+check(urid in gw.pending, "denied update approval left request pending")
+check(open("audit.log").read() == tampered10_log
+      and open("audit.log.head").read() == orig10_head,
+      "denied update wrote nothing, head byte-identical")
+record("approve an update on a tampered audit log", True,
+       "500 denied, nothing applied or written, request stays pending")
+open("audit.log", "w").write(orig10_log)
+open("audit.log.head", "w").write(orig10_head)
 
 
 # --- Summary -----------------------------------------------------------------

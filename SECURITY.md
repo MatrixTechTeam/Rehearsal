@@ -17,8 +17,10 @@ approval-boundary design, not as production security software.
   submit; whoever holds the approval key can approve, reject and roll
   back. Keep the approval key away from the agent and out of logs, shell
   history, chat and git.
-- **Narrow action surface:** only `delete_rows` on `orders`/`customers`
-  filtered by `status`. That narrowness is intentional.
+- **Narrow action surface:** only `delete_rows` and `update_rows` on
+  `orders`/`customers` filtered by `status`, with allowlisted values for
+  updates and no raw SQL. That narrowness is intentional. The model
+  planner still proposes only `delete_rows`.
 - **Fingerprints detect change, they do not authenticate it:** the
   rehearsal-state check is a row count plus an MD5-based hash computed in
   SQL. It is not a signature.

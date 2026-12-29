@@ -95,14 +95,21 @@ credentials never enter it.
 ## How it works
 
 1. **Submit (agent key).** The agent sends `POST /actions` with the agent
-   key. The only supported action is `delete_rows`, on the `orders` or
-   `customers` table, filtered by equality on the `status` column. Anything
-   else (another table, another column, an empty or malformed filter) is
-   refused with 400 before anything runs.
+   key. The supported actions are `delete_rows` and `update_rows`, on the
+   `orders` or `customers` table, filtered by equality on the `status`
+   column. `update_rows` sets `status` to one allowlisted value on the
+   matched rows (for example `{"action": "update_rows", "table":
+   "customers", "filter": {"status": "inactive"}, "set": {"status":
+   "closed"}}`); its filter and set values must be allowlisted for that
+   table, and a no-op update is refused. Anything else (another table,
+   another column, an empty or malformed filter, raw SQL) is refused with
+   400 before anything runs. The model planner still proposes only
+   `delete_rows`.
 2. **Rehearse on a fork.** The gateway captures the database machine, copies
    the disk, starts a fork on its own network with egress disabled, runs the
-   delete there, and compares every public table before and after: rows
-   deleted and rows changed per table, including cascades. If rehearsal
+   action there, and compares every public table before and after: rows
+   deleted and rows changed per table, including cascades and, for an
+   update, side effects in other tables. If rehearsal
    fails, the action is denied. The fork is then removed.
 3. **Wait for a human.** The request sits pending with its report. Pending
    approvals expire after `APPROVAL_TTL_SECONDS` (default 600): approving
@@ -251,6 +258,7 @@ python tests/test_gateway_fake_vx.py
 python tests/test_agent_plan_fake_model.py
 python tests/test_demo_fake_vx.py
 python tests/test_local_proxy.py
+python tests/test_update_rows.py
 ```
 
 Attack tests, which try to break the approval boundary and report what the
@@ -274,11 +282,16 @@ is not covered by those tests.
   key, there are no per-user accounts, and no rate limiting on submissions
   or key attempts (planning calls are rate limited to 10/minute, and
   pending approvals are capped at `MAX_PENDING`, default 20).
-- **One narrow action.** Only `delete_rows` on `orders` or `customers`,
-  filtered by equality on `status` with a value of 1 to 50 letters, digits, spaces, underscores or hyphens. No other
-  tables, columns, operators or action types. That narrowness is what makes
-  the injection and disallowed-table attacks fail, and it also limits what
-  the gateway can rehearse.
+- **Two narrow actions.** Only `delete_rows` and `update_rows` on `orders`
+  or `customers`, filtered by equality on `status`. Delete filter values
+  are 1 to 50 letters, digits, spaces, underscores or hyphens; update
+  filter and set values must be allowlisted for the table, and `status` is
+  the only settable column. No other tables, columns, operators or action
+  types, and no raw SQL. That narrowness is what makes the injection and
+  disallowed-table attacks fail, and it also limits what the gateway can
+  rehearse. The model planner still proposes only `delete_rows`, and the
+  approval screen was built for delete reports, so an update's report is
+  shown as returned by the gateway rather than specially rendered.
 - **Rewriting both audit files gets through.** Startup verification detects
   edits, forgeries and deletions in `audit.log` alone, including deleting
   lines from the end, because the latest hash must match `audit.log.head`.
@@ -311,17 +324,19 @@ is not covered by those tests.
 - **Rollback is latest only.** Only the most recent applied request can be
   rolled back, and one rollback clears the older entries. Rollback switches
   to a new database machine built from the restore point; anything written
-  to the current database after the approved delete is not carried over.
+  to the current database after the approved action is not carried over.
 - **Approval applies to the rehearsed state.** If any rehearsed table
   changed since rehearsal, approval is refused and the action must be
   rehearsed again. The fingerprint check is a row count plus an MD5-based
   hash of the rows, computed in SQL; it detects change, it is not a
   signature.
-- **Attack results.** The attack tests currently show 13 of 14 attacks
+- **Attack results.** The attack tests currently show 18 of 19 attacks
   stopped: approving with the agent key, reusing an approval, approving
   after expiry, reading history with the agent key or from a tampered
   audit log, laundering a forged entry through a normal event, an empty
   filter, an injected filter, a disallowed table, and editing, forging or
-  truncating `audit.log` alone. The 1 not stopped is rewriting both
+  truncating `audit.log` alone, and the same boundary for `update_rows`
+  (injection, mass update, agent-key approval, reuse, expiry, tampered
+  log). The 1 not stopped is rewriting both
   `audit.log` and `audit.log.head` consistently. See `attacks/README.md`
   for the evidence.
