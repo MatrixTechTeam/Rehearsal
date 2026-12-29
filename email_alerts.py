@@ -123,9 +123,17 @@ class Config:
         smtp_from = required("SMTP_FROM")
         if not _valid_email(smtp_from):
             raise ConfigError("SMTP_FROM must be an email address")
-        alert_to = required("ALERT_EMAIL_TO")
-        if not _valid_email(alert_to):
-            raise ConfigError("ALERT_EMAIL_TO must be an email address")
+        alert_to_raw = required("ALERT_EMAIL_TO")
+        alert_recipients = []
+        for part in alert_to_raw.split(","):
+            recipient = part.strip()
+            if not _valid_email(recipient):
+                raise ConfigError(
+                    "ALERT_EMAIL_TO must be a comma-separated list of "
+                    "email addresses")
+            if recipient.lower() not in [r.lower() for r in alert_recipients]:
+                alert_recipients.append(recipient)
+        alert_to = ", ".join(alert_recipients)
 
         gateway_url = (env.get("GATEWAY_URL") or DEFAULT_GATEWAY_URL).strip()
         parsed = urlparse(gateway_url)
@@ -302,6 +310,9 @@ def build_email(config, item, group_size=1, now=None):
         lines.append(f"Agent reason (untrusted): {reason}")
     lines.append(f"Request: {clean_text(item.get('id'), 60)}")
     lines.append("")
+    lines.append("Any approver may act. Whoever decides first wins; "
+                 "approval is single-use, so a later approver will see "
+                 "the request already decided, expired or superseded.")
     lines.append("Open the approval page, enter the approval key there, "
                  "and approve, reject or roll back on the page:")
     lines.append(config.approval_page_url)

@@ -82,6 +82,16 @@ try:
 except ea.ConfigError:
     check(True, "gateway client refuses non-loopback")
 
+multi_cfg = config(ALERT_EMAIL_TO="one@example.com, two@example.com, "
+                    "one@example.com")
+check(multi_cfg.alert_email_to == "one@example.com, two@example.com",
+      "comma-separated approvers load and duplicates are removed")
+expect_config_error(dict(BASE_ENV, ALERT_EMAIL_TO="one@example.com, bad"),
+                    "ALERT_EMAIL_TO", "bad approver in list refused")
+expect_config_error(dict(BASE_ENV, ALERT_EMAIL_TO="one@example.com,,"
+                         "two@example.com"),
+                    "ALERT_EMAIL_TO", "empty approver in list refused")
+
 cfg = config()
 check(cfg.smtp_port == 587 and cfg.gateway_url == "http://127.0.0.1:9000",
       "valid config loads with loopback default")
@@ -104,6 +114,13 @@ def delete_item(rid="req-1", group_id=None, reason="clean up"):
             },
         },
     }
+
+multi_msg = ea.build_email(multi_cfg, delete_item())
+check(multi_msg["To"] == "one@example.com, two@example.com",
+      "alert is addressed to all approvers")
+check("Any approver may act" in multi_msg.get_content()
+      and "Whoever decides first wins" in multi_msg.get_content(),
+      "body says any approver may act, first decision wins")
 
 
 def update_item(rid="req-2", group_id=None):
