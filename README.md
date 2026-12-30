@@ -23,6 +23,22 @@ Nothing reaches the real database until a human approves.
 
 ![How Greybox works](docs/greybox-diagram.png)
 
+## Measured on virtax
+
+Seconds, 5 runs each:
+
+| Operation | Median | Min | Max |
+| --- | ---: | ---: | ---: |
+| Fork ready | 0.37 s | 0.25 s | 1.78 s |
+| Full rehearsal | 2.06 s | 1.82 s | 3.27 s |
+| Approve | 0.59 s | 0.54 s | 1.53 s |
+| Rollback | 0.89 s | 0.82 s | 0.94 s |
+
+Host: 2 vCPU / 8 GiB boxd machine, virtax 0.1.25 cluster (vx CLI 0.1.21),
+database 15 customers and 4,000 orders, wall clock around the whole
+operation. Fork ready is capture to fork running. Larger databases will
+take longer because Greybox reads every table.
+
 ## Start here: which path is yours?
 
 | You want to... | Do this | You need |
