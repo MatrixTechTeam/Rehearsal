@@ -128,13 +128,15 @@ cd Rehearsal
 python3 -m venv .venv-test
 . .venv-test/bin/activate
 pip install -r tests/requirements-test.txt
-npm --prefix web ci && npm --prefix web run build
+npm --prefix web ci --ignore-scripts && npm --prefix web run build
 python tests/test_gateway_fake_vx.py
 python tests/test_agent_plan_fake_model.py
 python tests/test_demo_fake_vx.py
 python tests/test_local_proxy.py
 python tests/test_update_rows.py
 python tests/test_compare.py
+python tests/test_bugfix.py
+python tests/test_email_alerts.py
 python attacks/test_attacks.py
 ```
 
@@ -176,7 +178,7 @@ Versions: Python 3.12, virtax 0.1.25, PostgreSQL 19 demo image, React 19.
    approval screen, then start the gateway:
 
    ```bash
-   cd web && npm ci && npm run build && cd ..
+   cd web && npm ci --ignore-scripts && npm run build && cd ..
    envi run -- python3 -m uvicorn gateway:app --host 127.0.0.1 --port 9000
    ```
 
@@ -212,6 +214,19 @@ Versions: Python 3.12, virtax 0.1.25, PostgreSQL 19 demo image, React 19.
 Optional gateway settings: `APPROVAL_TTL_SECONDS` (default 600),
 `RISK_ROWS` (default 100) and `MAX_PENDING` (default 20).
 
+## Email alerts for approvers
+
+`email_alerts.py` is a separate, outbound-only process. It polls the
+gateway on loopback and emails every approver in `ALERT_EMAIL_TO` when a
+new request is pending: the action, what changes, other tables affected,
+risk, and time left, with a link to the approval page. Grouped requests
+are labelled as alternatives. Any approver may act, and the first
+decision wins. The link contains no approval key and approves nothing by
+itself: the approver opens the page, enters the key there, and decides.
+Secrets (`SMTP_PASSWORD`, a Gmail app password, and `APPROVAL_KEY`) stay
+in Envi or your secret store, never in the repo or the email. Setup is in
+`docs/email-alerts.md`.
+
 ## Troubleshooting
 
 | Symptom | Likely cause and fix |
@@ -225,7 +240,7 @@ Optional gateway settings: `APPROVAL_TTL_SECONDS` (default 600),
 | Approve returns 401 | That key is the agent key. Approving needs the approval key, entered on the approval screen. |
 | Planning returns 503 | No `GEMINI_API_KEY` on the gateway. The scripted agent and everything else still work. |
 | Demo stops before `RESET` | A preflight check failed and printed why: gateway down, wrong database machine, no pending room, or the agent script missing in the VM. Fix that one thing and rerun. |
-| Approval screen is blank or stale | Rebuild it (`cd web && npm ci && npm run build`) and restart the gateway, which serves `web/dist`. |
+| Approval screen is blank or stale | Rebuild it (`cd web && npm ci --ignore-scripts && npm run build`) and restart the gateway, which serves `web/dist`. |
 | Pending requests vanished after a restart | Pending requests live in memory by design. Submit them again; applied actions and history survive in the audit log. |
 
 ## Attack tests
@@ -270,11 +285,12 @@ These are limits of the current code, stated plainly:
 gateway_app/   Gateway: validation, fork rehearsal, approval, audit log
 agent/         Scripted agent and LLM agent (agent key only)
 web/           Approval screen (React), served by the gateway
-demo/          Seed data and the one command demo
+demo/          Seed data and the demo script (prepared virtax host)
+email_alerts.py  Email alerts to every approver, separate process
 deploy/        gateway-fwd host service, the agent VM only path in
 attacks/       Attack tests and their evidence table
 tests/         Fake virtax tests, no real host needed
-docs/          Logo and diagram
+docs/          Logo, diagram, video script and email alerts setup
 landing/       Landing page
 ```
 

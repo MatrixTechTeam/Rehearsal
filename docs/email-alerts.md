@@ -6,7 +6,14 @@ new pending request, plain text with an HTML version, with a link to
 the approval page. Approvers are never grouped together on one email. The email contains no key
 and approves nothing by itself: the human opens the page, enters the
 approval key there, and approves, rejects or rolls back on the page.
-Open the link on your laptop with the ssh tunnel running.
+Open the link on your laptop with the ssh tunnel and local proxy
+running, the same steps the demo prints:
+
+```bash
+ssh -N -L 9100:127.0.0.1:9000 <gateway ssh host>
+python3 demo/local-proxy.py 9222 9100
+# then open http://127.0.0.1:9222
+```
 
 The gateway and the approval page are unchanged. Standard library
 only, no new dependency, no listening socket.
@@ -45,7 +52,7 @@ address, which the operator puts in `ALERT_EMAIL_TO`.
 | Variable | Meaning |
 | --- | --- |
 | `APPROVAL_KEY` | Gateway approval key. Sent only to the gateway on loopback, as a header. Never printed, logged or emailed. |
-| `APPROVAL_PAGE_URL` | Link put in the email, for example `http://127.0.0.1:5173/`. Must not contain the approval key. |
+| `APPROVAL_PAGE_URL` | Link put in the email, for example `http://127.0.0.1:9222`. Must not contain the approval key. |
 | `GATEWAY_URL` | Optional, default `http://127.0.0.1:9000`. Must be http on loopback (`127.0.0.1`); anything else refuses startup. |
 | `SMTP_HOST` | Operator only. SMTP server hostname, for Gmail `smtp.gmail.com`. Approvers do not set this. |
 | `SMTP_PORT` | Operator only. `465` (SSL) or `587` (STARTTLS). Both check certificates. |
@@ -91,8 +98,8 @@ retry without flooding duplicates.
 
 ## Limits
 
-- Restarting the process re-sends alerts for still-pending requests,
-  same as the Discord bot. Sent state is kept in memory only.
+- Restarting the process re-sends alerts for still-pending requests.
+  Sent state is kept in memory only.
 - The email is a notification, not a decision channel. Approving,
   rejecting and rolling back happen only on the approval page, with
   the approval key entered there.

@@ -468,8 +468,7 @@ class EmailAlerter:
     a failure retries that recipient later without resending to the
     others; per-recipient backoff keeps a broken SMTP server from
     being hammered or flooding duplicates. Restarting the process
-    re-sends alerts for still-pending requests (same limit as the
-    Discord bot).
+    re-sends alerts for still-pending requests.
     """
 
     def __init__(self, config, gateway, sender, clock=time.monotonic,

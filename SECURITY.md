@@ -35,6 +35,22 @@ approval-boundary design, not as production security software.
   sessions ended, egress none) before any action runs on them, and the
   real database is never modified by a rehearsal.
 
+- **Email alerts:** `email_alerts.py` is a second process that holds the
+  approval key, so treat its host and environment like the gateway's. It
+  talks to the gateway on loopback only and refuses a non-loopback
+  gateway URL. The SMTP app password (for Gmail, an App Password, never
+  the account password) belongs in Envi or your secret store, injected at
+  run time, never committed or emailed. The recipient list
+  (`ALERT_EMAIL_TO`) is effectively the approver registry: everyone on it
+  is told a decision is needed, any of them may act with the shared
+  approval key, and history does not identify which approver decided.
+  The emailed link contains no key and approves nothing by itself.
+- **One operation at a time:** a single lock is held through each
+  rehearsal, so one submission blocks approvals, listings and history
+  until it finishes.
+- **Whole tables are loaded in memory** to build each report, so very
+  large tables cost memory and time.
+
 ## Reporting a problem
 
 Please report security problems privately first: open a GitHub issue

@@ -106,5 +106,5 @@ Show: the attack summary from `attacks/README.md` or the test output.
 
 Say: "Greybox is in development. The risky request came from Gemini, the
 safer one from a script, and neither agent can approve anything itself. Our
-attack tests show 13 of 14 attacks stopped, and one honest limit: rewriting
+attack tests show 23 of 24 attacks stopped, and one honest limit: rewriting
 the audit log and its head file together consistently gets through."
