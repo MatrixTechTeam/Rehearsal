@@ -11,18 +11,13 @@ Open the link on your laptop with the ssh tunnel running.
 The gateway and the approval page are unchanged. Standard library
 only, no new dependency, no listening socket.
 
-## Hosted sender: approvers only add their email
+## Self-hosted only
 
-In the hosted Greybox deployment, the Greybox team operates
-`email_alerts.py` and the sending Gmail account. Approvers and other
-users only add their email address to `ALERT_EMAIL_TO`. They do not
-create a Gmail App Password, provide an SMTP password, or configure
-SMTP. The hosted sender sends each listed approver their own alert.
-
-Self-hosters are different: if you run your own Greybox deployment
-and your own `email_alerts.py`, you operate the sender and configure
-your own SMTP account. The SMTP credential then belongs to you as the
-operator. It is never supplied by approvers or other alert recipients.
+There is no hosted Greybox service and no Greybox-operated sender.
+Whoever runs Greybox runs `email_alerts.py` themselves on the gateway
+host and operates their own SMTP account. The SMTP credential belongs
+to that operator; approvers only supply their own email address for
+`ALERT_EMAIL_TO` and never provide an SMTP password.
 
 ## Recipients: add every approver
 
@@ -43,10 +38,9 @@ request was approved, not which approver approved it.
 
 ## Environment variables
 
-These variables are set by whoever operates `email_alerts.py`: the
-Greybox team in the hosted deployment, or the self-hoster in a
-self-hosted deployment. Approvers only supply the email address that
-the operator puts in `ALERT_EMAIL_TO`.
+These variables are set by the operator who runs `email_alerts.py`
+(self-hosted only). Each approver supplies only their own email
+address, which the operator puts in `ALERT_EMAIL_TO`.
 
 | Variable | Meaning |
 | --- | --- |
@@ -66,10 +60,7 @@ variable, never printing its value.
 
 ## Self-hosted Gmail sender setup
 
-This section is for the operator of a self-hosted deployment only.
-Hosted Greybox approvers skip it: the Greybox team already operates
-the sending Gmail account, and approvers only add their address to
-`ALERT_EMAIL_TO`.
+This section is for the operator who runs `email_alerts.py`.
 
 1. Use a dedicated Gmail account for sending alerts.
 2. Turn on 2-Step Verification for that sending account, then create

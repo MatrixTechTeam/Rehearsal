@@ -25,6 +25,7 @@ export default function App() {
   const [loading, setLoading] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(null)
+  const [confirmId, setConfirmId] = useState(null)
 
   useEffect(() => {
     if (!pending.length) return undefined
@@ -60,7 +61,14 @@ export default function App() {
       if (events !== null) setHistory(events)
     } finally { setLoading(false) }
   }
+  useEffect(() => {
+    if (!confirmId) return undefined
+    const t = setTimeout(() => setConfirmId(null), 5000)
+    return () => clearTimeout(t)
+  }, [confirmId])
+
   async function decide(id, verb) {
+    setConfirmId(null)
     setBusy(true)
     await api(`/actions/${id}/${verb}`, 'POST', key, true)
     await load(key, true)
@@ -130,7 +138,7 @@ export default function App() {
         {effect(a)}
         {a.reason && <p className="gb-reason"><span>Agent says</span>{a.reason}</p>}
         <div className="gb-actions">
-          <button type="button" className="gb-approve" disabled={busy} onClick={() => void decide(a.id, 'approve')}>Approve effect</button>
+          <button type="button" className="gb-approve" disabled={busy} onClick={() => { if (high && confirmId !== a.id) { setConfirmId(a.id); return } void decide(a.id, 'approve') }}>{high && confirmId === a.id ? 'Confirm approve' : 'Approve effect'}</button>
           <button type="button" className="gb-reject" disabled={busy} onClick={() => void decide(a.id, 'reject')}>Reject</button>
         </div>
         <p className="gb-note">Production is untouched until you approve. Approval applies once, with a restore point saved first.</p>
