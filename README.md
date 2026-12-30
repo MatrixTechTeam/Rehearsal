@@ -34,12 +34,12 @@ Greybox runs that delete on a fork of the running database, reports every table 
 
 ## Why it needs virtax
 
-A virtex point captures a running machine — memory, CPU and disks — at one instant, and a fork starts from that point. So the rehearsal runs against the live database exactly as it is, cascades included, not against a file copy replayed later. Separate networks and per-network egress rules keep the agent, the database and each fork apart, and the `gateway-fwd` host service is the only path from the agent VM to the gateway.
+A virtax point captures a running machine — memory, CPU and disks — at one instant, and a fork starts from that point. So the rehearsal runs against the live database exactly as it is, cascades included, not against a file copy replayed later. Separate networks and per-network egress rules keep the agent, the database and each fork apart, and the `gateway-fwd` host service is the only path from the agent VM to the gateway.
 
 ## How it works
 
 ```text
-agent VM ── agent key ──▶ gateway ── vx ──▶ virtex
+agent VM ── agent key ──▶ gateway ── vx ──▶ virtax
                            │  fork · rehearse · report
 human ── approval key ──▶  approval screen
                            │  approve only
@@ -52,11 +52,11 @@ human ── approval key ──▶  approval screen
 | `gateway_app/` | Gateway: validation, fork rehearsal, approval, audit log |
 | `agent/` | Scripted agent and LLM agent (agent key only) |
 | `web/` | Approval screen (React), served by the gateway |
-| `demo/` | Seed data, the demo script and the local proxy (prepared virtex host) |
+| `demo/` | Seed data, the demo script and the local proxy (prepared virtax host) |
 | `email_alerts.py` | Email alerts to every approver, separate process |
 | `deploy/` | `gateway-fwd` host service — the agent VM's only path in |
 | `attacks/` | Attack tests and their evidence table |
-| `tests/` | Fake virtex tests, no real host needed |
+| `tests/` | Fake virtax tests, no real host needed |
 | `docs/` | Logo, diagram, approval screenshot, setup, video script, email alerts |
 | `landing/` | Landing page |
 
@@ -90,9 +90,8 @@ table.
 
 ## Try it without a server
 
-No account, no signup: you create two keys yourself (an agent key and an
-approval key) and keep them in a secret store. The tests below use a fake
-virtex, so no real host, network or keys are involved:
+The tests below use a fake
+virtax, so no real host, network or keys are involved:
 
 ```bash
 git clone https://github.com/MatrixTechTeam/Rehearsal.git
@@ -124,7 +123,7 @@ suites under WSL/Linux — they fail there for Windows-only reasons
 Short version; full setup, email alerts and troubleshooting are in
 [`docs/setup.md`](docs/setup.md).
 
-1. Install virtex on a Linux host with KVM; export `VIRTAX_API` and
+1. Install virtax on a Linux host with KVM; export `VIRTAX_API` and
    `VIRTAX_API_KEY` (from `~/.virtax-state/api-key`) for the `vx` CLI.
 2. `pip install -r requirements.txt`
 3. Create a PostgreSQL 19 database machine and seed it:
@@ -136,7 +135,7 @@ Short version; full setup, email alerts and troubleshooting are in
    `envi run -- python3 -m uvicorn gateway:app --host 127.0.0.1 --port 9000`
    The current database id persists in `DB_FILE` (`~/current_db.txt`).
 5. Create the agent VM on its own network (egress none, `AGENT_KEY` from
-   a virtex secret store, `GATEWAY_URL=http://10.64.255.200:9000`) and
+   a virtax secret store, `GATEWAY_URL=http://10.64.255.200:9000`) and
    install the `gateway-fwd` host service from `deploy/README.md`.
 6. On the host, `bash demo/run-demo.sh` reseeds the fake data (after you
    type `RESET`) and runs the scripted agent inside the VM. You approve

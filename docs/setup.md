@@ -1,6 +1,6 @@
 # Setup (full)
 
-Everything needed to run Greybox on a real virtex host. The README has the
+Everything needed to run Greybox on a real virtax host. The README has the
 short version; this file has the details, email alerts and troubleshooting.
 
 Versions: Python 3.12, virtax 0.1.25, PostgreSQL 19 demo image, React 19.
@@ -73,7 +73,7 @@ in this repo or in shell history you share.
 
 Create a second network and a `python:3.12` machine on it with egress
 none, `GATEWAY_URL=http://10.64.255.200:9000`, and `AGENT_KEY` injected
-from a virtex secret store (`--env-secret`). Write
+from a virtax secret store (`--env-secret`). Write
 `agent/scripted_agent.py` into it with `vx machine fs write` (and
 `agent/llm_agent.py` if you want the Gemini agent). Install the
 `gateway-fwd` host service from `deploy/README.md`; it accepts only the
@@ -115,7 +115,7 @@ in the repo or the email. Full setup is in
 
 ## How the gateway decides (detail)
 
-1. **Submit (agent key).** The agent runs in its own virtex microVM
+1. **Submit (agent key).** The agent runs in its own virtax microVM
    with egress none. It holds only the agent key: no database
    credentials, no route to the database, and no way to approve
    anything. It can reach only the gateway, through the `gateway-fwd`
