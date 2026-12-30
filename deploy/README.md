@@ -1,9 +1,9 @@
-# deploy/ — gateway-fwd host service
+# deploy/: gateway-fwd host service
 
 How the agent VM reaches the gateway, and nothing else.
 
 A virtax guest cannot open connections to its own worker (node-guard drops
-them), and the per-network gateway address answers only DNS/DHCP/ARP — so a
+them), and the per-network gateway address answers only DNS/DHCP/ARP, so a
 process on the virtax host is unreachable from a guest by binding a host
 port. The sanctioned path is a **host service**: a program the worker runs
 beside the machines, reachable at one address from every guest, which
@@ -16,7 +16,7 @@ gateway on the host's loopback `127.0.0.1:9000`.
 
 The allowlist matters: **any** guest can route to a host-service address,
 including egress-`none` rehearsal forks. The forwarder therefore accepts
-only peer `10.64.0.6` — the agent VM's address on `agent-net` (a net
+only peer `10.64.0.6`, the agent VM's address on `agent-net` (a net
 device keeps its address while it has the net). Every other peer gets the
 connection closed with no response; verified with an egress-`none` fork of
 the agent VM. The gateway API itself still requires the agent/approval
@@ -30,7 +30,7 @@ This restarts cluster services; do not improvise it.
    `cp -a .virtax-state .virtax-state.bak` (never print key files).
 2. Append `gateway-fwd.toml` to `cluster.toml`
    (`cat gateway-fwd.toml >> cluster.toml`). The command's program must be
-   the absolute path inside the image (`/usr/local/bin/python3`) — a bare
+   the absolute path inside the image (`/usr/local/bin/python3`). A bare
    `python3` is looked up inside the service files and fails.
 3. Validate without touching hosts: `./virtax-install up cluster.toml --dry-run`.
 4. Apply: `./virtax-install up cluster.toml`. On a single-worker cluster it

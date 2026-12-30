@@ -18,9 +18,9 @@ See what your AI agent will break, before it does
 
 An agent with database access can do damage that looks small in the request alone. Greybox stands between the agent and the real database: the agent never gets database credentials, and nothing reaches the real database until a human approves it.
 
-The demo data has 15 customers and 4,000 orders. Ten customers are `inactive`, each with 400 orders linked by a cascade delete. So "delete the inactive customers" sounds like housekeeping — and would also delete 4,000 orders the request never mentions.
+The demo data has 15 customers and 4,000 orders. Ten customers are `inactive`, each with 400 orders linked by a cascade delete. So "delete the inactive customers" sounds like housekeeping, and would also delete 4,000 orders the request never mentions.
 
-Greybox runs that delete on a fork of the running database, reports every table that would change, and waits. Rejecting costs nothing, because production was never touched. A safer request — delete the 5 closed customers, who have no orders — can then be approved instead.
+Greybox runs that delete on a fork of the running database, reports every table that would change, and waits. Rejecting costs nothing, because production was never touched. A safer request can then be approved instead: delete the 5 closed customers, who have no orders.
 
 ![Approval screen: pending requests with risk, expiry and effect reports](docs/approval.png)
 
@@ -34,7 +34,7 @@ Greybox runs that delete on a fork of the running database, reports every table 
 
 ## Why it needs virtax
 
-A virtax point captures a running machine — memory, CPU and disks — at one instant, and a fork starts from that point. So the rehearsal runs against the live database exactly as it is, cascades included, not against a file copy replayed later. Separate networks and per-network egress rules keep the agent, the database and each fork apart, and the `gateway-fwd` host service is the only path from the agent VM to the gateway.
+A virtax point captures a running machine (memory, CPU and disks) at one instant, and a fork starts from that point. So the rehearsal runs against the live database exactly as it is, cascades included, not against a file copy replayed later. Separate networks and per-network egress rules keep the agent, the database and each fork apart, and the `gateway-fwd` host service is the only path from the agent VM to the gateway.
 
 ## How it works
 
@@ -54,7 +54,7 @@ human ── approval key ──▶  approval screen
 | `web/` | Approval screen (React), served by the gateway |
 | `demo/` | Seed data, the demo script and the local proxy (prepared virtax host) |
 | `email_alerts.py` | Email alerts to every approver, separate process |
-| `deploy/` | `gateway-fwd` host service — the agent VM's only path in |
+| `deploy/` | `gateway-fwd` host service: the agent VM's only path in |
 | `attacks/` | Attack tests and their evidence table |
 | `tests/` | Fake virtax tests, no real host needed |
 | `docs/` | Logo, diagram, approval screenshot, setup, video script, email alerts |
@@ -64,13 +64,13 @@ human ── approval key ──▶  approval screen
 
 Built during the hackathon, in this repo:
 
-- **All-table rehearsal reports** — rows deleted and changed in every public table, including cascades and `SET NULL`, with a `hidden_damage` flag when a table the request never named would change.
-- **Hardened forks** — before any action runs on a fork: a fresh random password is required for network connections, copied sessions are ended, and egress is off. The real database is never modified by a rehearsal.
-- **Approval bound to the rehearsal** — single-use approval, every table locked and fingerprinted again before applying, a 10-minute expiry, and a cap on pending requests.
-- **A verified audit log** — hash-chained, checked at startup and before actions and history are served, with a separate head file so tail deletion shows.
-- **Compare and update** — two alternatives rehearsed side by side (`POST /compare`), and `update_rows` actions reported by rows matched and changed, not wording.
-- **Agents that can only propose** — a scripted agent and a Gemini-backed planner (the model proposes `delete_rows` only; the gateway validates and rehearses it like any submission). Both hold only the agent key.
-- **Email alerts, self-hosted** — a separate outbound-only process that emails every approver per new request. See [`docs/setup.md`](docs/setup.md) and [`docs/email-alerts.md`](docs/email-alerts.md).
+- **All-table rehearsal reports:** rows deleted and changed in every public table, including cascades and `SET NULL`, with a `hidden_damage` flag when a table the request never named would change.
+- **Hardened forks:** before any action runs on a fork: a fresh random password is required for network connections, copied sessions are ended, and egress is off. The real database is never modified by a rehearsal.
+- **Approval bound to the rehearsal:** single-use approval, every table locked and fingerprinted again before applying, a 10-minute expiry, and a cap on pending requests.
+- **A verified audit log:** hash-chained, checked at startup and before actions and history are served, with a separate head file so tail deletion shows.
+- **Compare and update:** two alternatives rehearsed side by side (`POST /compare`), and `update_rows` actions reported by rows matched and changed, not wording.
+- **Agents that can only propose:** a scripted agent and a Gemini-backed planner (the model proposes `delete_rows` only; the gateway validates and rehearses it like any submission). Both hold only the agent key.
+- **Email alerts, self-hosted:** a separate outbound-only process that emails every approver per new request. See [`docs/setup.md`](docs/setup.md) and [`docs/email-alerts.md`](docs/email-alerts.md).
 
 ## Numbers
 
@@ -115,7 +115,7 @@ Expected result: every test passes, and the attack tests report
 **23 of 24 attacks stopped**, with the one that is not stopped labelled
 `NOT STOPPED` (see below). A green run confirms the documented behavior,
 including that one limit. On Windows, run the demo, bugfix and email
-suites under WSL/Linux — they fail there for Windows-only reasons
+suites under WSL/Linux. They fail there for Windows-only reasons
 (shell and home-directory handling), not because the code differs.
 
 ## Run it on a real server
@@ -128,7 +128,7 @@ Short version; full setup, email alerts and troubleshooting are in
 2. `pip install -r requirements.txt`
 3. Create a PostgreSQL 19 database machine and seed it:
    `vx machine exec <db> -- psql -U postgres -c "$(cat demo/seed.sql)"`
-   — its machine id becomes `DB_ID`.
+   Its machine id becomes `DB_ID`.
 4. Put `APPROVAL_KEY`, `AGENT_KEY` and `DB_ID` in Envi (project
    `rehearsal`), build the screen (`cd web && npm ci --ignore-scripts
    && npm run build`), then start the gateway:

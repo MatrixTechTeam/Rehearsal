@@ -11,7 +11,7 @@ Gateway Python ranges are pinned in `requirements.txt`.
 Install virtax on a Linux host with KVM (see virtax.dev). Sign the `vx`
 CLI in: export `VIRTAX_API` (the host eth0 IP, no port) and
 `VIRTAX_API_KEY` from `~/.virtax-state/api-key` in your shell. Those
-authenticate `vx`; they are not gateway settings — the gateway itself
+authenticate `vx`; they are not gateway settings; the gateway itself
 reads only `DB_ID`, `APPROVAL_KEY`, `AGENT_KEY` (below) and drives `vx`
 as a subprocess. Machines reach the internet only if the host forwards
 (the `DOCKER-USER` iptables accept rules used by `fork-test.sh`).

@@ -8,11 +8,11 @@ approval-boundary design, not as production security software.
 - **Audit log:** hash-chained and verified at startup against the separate
   `audit.log.head` file, so edits to `audit.log` alone (including tail
   deletion) are detected. Rewriting **both** files consistently recomputing
-  the chain and head gets through — the attack tests demonstrate this.
+  the chain and head gets through. The attack tests demonstrate this.
 - **Keys are all-or-nothing:** there are no per-user accounts. Only the
   model-planning endpoint is rate limited (10 calls/minute); submissions
   and key attempts are not, but pending approvals are capped
-  (`MAX_PENDING`, default 20 — excess submissions are refused with 429
+  (`MAX_PENDING`, default 20; excess submissions are refused with 429
   before any rehearsal fork is created). Whoever holds the agent key can
   submit; whoever holds the approval key can approve, reject and roll
   back. Keep the approval key away from the agent and out of logs, shell
