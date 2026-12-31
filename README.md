@@ -23,6 +23,7 @@ The demo data has 15 customers and 4,000 orders. Ten customers are `inactive`, e
 Greybox runs that delete on a fork of the running database, reports every table that would change, and waits. Rejecting costs nothing, because production was never touched. A safer request can then be approved instead: delete the 5 closed customers, who have no orders.
 
 ![Approval screen: pending requests with risk, expiry and effect reports](docs/approval.png)
+Screen preview with sample data.
 
 ## The flow
 
