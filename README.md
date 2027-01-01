@@ -95,8 +95,8 @@ The tests below use a fake
 virtax, so no real host, network or keys are involved:
 
 ```bash
-git clone https://github.com/MatrixTechTeam/Rehearsal.git
-cd Rehearsal
+git clone https://github.com/MatrixTechTeam/greybox.git
+cd greybox
 python3 -m venv .venv-test
 . .venv-test/bin/activate           # Windows: .venv-test\Scripts\activate
 pip install -r tests/requirements-test.txt

@@ -400,7 +400,7 @@ def _html_body(config, table, risk, rows, grouped):
 <div style="margin:30px 0 6px"><a href="{url}" style="display:inline-block;padding:14px 24px;background:#171a17;color:#ffffff;text-decoration:none;font-size:16px;font-weight:700;border-radius:6px">Review the request</a></div>
 <p style="font-size:13px;line-height:1.55;color:#8a918a;margin:16px 0 28px">Open the approval page on your laptop with the ssh tunnel running, then enter the approval key there. This email link contains no key and approves nothing by itself.<br><a href="{url}" style="color:#159b70;word-break:break-all">{url}</a></p>
 </td></tr>
-<tr><td class="pad" style="border-top:1px solid #e5e8e5;padding:20px 32px 26px;font-size:13px;line-height:1.6;color:#8a918a">You received this because your email is listed as a Greybox approver in <span style="font-family:ui-monospace,Menlo,monospace">ALERT_EMAIL_TO</span>. Each approver gets their own copy.<br><a href="{url}" style="color:#159b70;font-weight:650;text-decoration:none">Approval page</a> &nbsp;·&nbsp; <a href="https://github.com/MatrixTechTeam/Rehearsal" style="color:#159b70;font-weight:650;text-decoration:none">GitHub</a></td></tr>
+<tr><td class="pad" style="border-top:1px solid #e5e8e5;padding:20px 32px 26px;font-size:13px;line-height:1.6;color:#8a918a">You received this because your email is listed as a Greybox approver in <span style="font-family:ui-monospace,Menlo,monospace">ALERT_EMAIL_TO</span>. Each approver gets their own copy.<br><a href="{url}" style="color:#159b70;font-weight:650;text-decoration:none">Approval page</a> &nbsp;·&nbsp; <a href="https://github.com/MatrixTechTeam/greybox" style="color:#159b70;font-weight:650;text-decoration:none">GitHub</a></td></tr>
 </table></td></tr></table></body></html>
 """
 

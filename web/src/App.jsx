@@ -127,7 +127,7 @@ export default function App() {
         </div>
         {others.length > 0 && (
           <div className="space-y-2">
-            <p className="text-sm font-semibold text-risk">Other tables affected</p>
+            <p className="text-sm font-semibold text-risk">Also affected: hidden damage</p>
             <Table>
               <TableHeader>
                 <TableRow>

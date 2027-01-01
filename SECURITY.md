@@ -55,7 +55,7 @@ approval-boundary design, not as production security software.
 
 Please report security problems privately first: open a GitHub issue
 without sensitive details first, or contact MatrixTechTeam via the
-repository owner page (<https://github.com/MatrixTechTeam/Rehearsal>),
+repository owner page (<https://github.com/MatrixTechTeam/greybox>),
 so we can agree a safe way to share details.
 
 Never include in a report: API keys, approval/agent/Gemini keys, virtax
