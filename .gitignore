@@ -3,5 +3,7 @@ audit.log
 audit.log.head
 current_db.txt
 .hstack/ui/.chrome/
+.hstack/ui/references/
+.hstack/work/
 .venv-test/
 __pycache__/
