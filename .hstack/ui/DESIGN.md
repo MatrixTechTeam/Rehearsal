@@ -145,5 +145,15 @@ Spacing: Tailwind steps 4/8/12/16/24/32/48/64. Radius: registry family
 - 2027-01-01: approval console rebuilt from installed shadcn parts only
   (`check-prebuilt.mjs` gate); landing page tokens align to this file in its
   own pass.
+- 2027-01-01 landing pass: the demo console and stage terminals render in
+  their finished state (no typing effect, ghost cursor, count-up numbers or
+  elapsed clock); Approve/Reject/Replay still work. Heading and label
+  weights snapped to the 500 scale above. The closing cube art was removed
+  (it read as a pause glyph at large size) and the closing panel constrained
+  to one text column. Landing scroll stays native smooth: the file is a
+  single self-contained document with embedded fonts, so no Lenis bundle is
+  added. Landing dark theme tokens are unchanged and verified separately.
+- 2027-01-01: high-risk confirm on the console renders as a solid
+  destructive button (the registry tint read as disabled at decision size).
 - React + Vite app in `web/`, built to `web/dist`, served by the gateway
   (unchanged). Key entry stays inline password + in-memory state.

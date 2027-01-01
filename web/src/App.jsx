@@ -182,7 +182,7 @@ export default function App() {
           <div className="flex flex-col gap-2 sm:flex-row">
             {confirming ? (
               <>
-                <Button type="button" variant="destructive" size="lg" className="min-h-11 flex-1" disabled={busy} onClick={() => void decide(a.id, 'approve')}>Confirm approve</Button>
+                <Button type="button" variant="destructive" size="lg" className="min-h-11 flex-1 bg-destructive! text-white! hover:bg-destructive/90" disabled={busy} onClick={() => void decide(a.id, 'approve')}>Confirm approve</Button>
                 <Button type="button" variant="ghost" size="lg" className="min-h-11" disabled={busy} onClick={() => setConfirmId(null)}>Cancel</Button>
               </>
             ) : (
